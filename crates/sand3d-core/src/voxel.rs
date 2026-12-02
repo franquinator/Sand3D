@@ -112,6 +112,31 @@ impl VoxelBuffer {
     pub fn bytes_per_chunk(&self, chunk_size: usize) -> usize {
         FIELD_COUNT * chunk_size * chunk_size * chunk_size
     }
+
+    /// Stable FNV-1a hash of every field.
+    ///
+    /// Used by determinism tests. Unknown material bytes are hashed as stored,
+    /// so a corrupt buffer still produces a distinct hash.
+    pub fn content_hash(&self) -> u64 {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+
+        let mut hash = OFFSET;
+        for field in [
+            &self.material,
+            &self.velocity_x,
+            &self.velocity_y,
+            &self.velocity_z,
+            &self.flags,
+            &self.auxiliary,
+        ] {
+            for &byte in field {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(PRIME);
+            }
+        }
+        hash
+    }
 }
 
 #[cfg(test)]

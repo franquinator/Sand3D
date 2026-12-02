@@ -1,6 +1,6 @@
 # Arquitectura de Sand3D
 
-Este documento describe la arquitectura vigente del motor. Distingue explícitamente entre lo **implementado en la Fase 2** y lo **planificado para fases posteriores**, para que la documentación no confunda intención con código existente.
+Este documento describe la arquitectura vigente del motor. Distingue explícitamente entre lo **implementado** y lo **planificado**, para que la documentación no confunda intención con código existente.
 
 ## 1. Principios
 
@@ -18,14 +18,16 @@ Este documento describe la arquitectura vigente del motor. Distingue explícitam
 ┌──────────────────────────────────────────────────────────────┐
 │ sand3d-core                                                  │
 │ config · material · index · layout · voxel · chunk · world    │
+│       · simulation                                           │
 │ Sin GPU, sin ventana, sin hilos, sin WASM.                   │
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │ sand3d-runtime                                               │
-│ SandRuntime · Phase · ChunkScheduler · NativeScheduler        │
-│ WasmCoordinator · CommandQueue · FrameSnapshot                │
-│ Única frontera de mutación para el juego.                    │
+│ SandRuntime · Backend · tick orchestration                 │
+│ Phase · ChunkScheduler · NativeScheduler · SingleThread    │
+│ WasmCoordinator · CommandQueue · FrameSnapshot              │
+│ Única frontera de mutación para el juego.                  │
 └───────────────┬──────────────────────────────┬───────────────┘
                 │                              │
 ┌───────────────▼──────────────┐  ┌────────────▼───────────────┐
@@ -136,13 +138,24 @@ Un tick implementado en `World::tick_with`:
 
 1. Se resincronizan los chunks marcados sucios por el tick anterior (`front` → `back`) y se limpian sus flags.
 2. Se aplican los comandos pendientes. Las ediciones se escriben en ambos buffers, de modo que el invariante se conserva aunque el chunk no se simule.
-3. Se ejecuta el gancho de simulación. La simulación lee `front`, escribe solo en `back` y marca sucio cada chunk que toca.
+3. Se ejecutan las fases del checkerboard en orden. Cada fase llama a una tarea que lee `front` y devuelve una `ChunkScratch`; `World::apply_moves` fusiona y aplica las intenciones ganadoras al `back` y marca los chunks afectados.
 4. Se hace `std::mem::swap(&mut front, &mut back)`. El swap mueve los handles de los `Vec`, no los 12 MiB de payload.
 5. Se publican las estadísticas del tick y se incrementa el contador.
 
+`SandRuntime::tick` orquesta pasos 1, 2 y 3 mediante el backend seleccionado. El swap y la publicación siguen perteneciendo a `World`.
+
 Tras el swap, el nuevo `front` contiene el tick completado y el conjunto sucio identifica exactamente los chunks que el renderer debe remeshear. En el siguiente tick, esos chunks se copian de `front` a `back` para restaurar el invariante. El coste de la copia es proporcional a los chunks que cambiaron, no a la arena completa.
 
-Las fases checkerboard y el outbox se insertan en el paso 3 cuando llegue el scheduler (Fase 3) y el autómata (Fase 4).
+### 4.2 Tick en el runtime nativo
+
+`SandRuntime::tick` selecciona el backend (`NativeScheduler` nativo o
+`SingleThreadScheduler` en WASM), obtiene la lista de chunks de la fase actual
+desde la configuración del mundo y delega en el scheduler. Las fases se ejecutan
+en el orden definido por `Phase::order(tick, alternate_phase_order)`.
+
+Cada fase termina con el join implícito del `std::thread::scope` en el backend
+nativo o con la barrera implícita del oráculo en el backend monohilo. El runtime
+fusiona los `ChunkScratch` devueltos, resuelve conflictos y aplica las victorias.
 
 ### 4.3 Resincronización
 
@@ -155,23 +168,44 @@ Implementada en la Fase 2:
 
 Un chunk no contiguo en el layout canónico se copia en 8 × 8 filas de 8 vóxeles por campo. Es correcto y selectivo; una futura arena segmentada o un layout de chunk contiguo puede reducir el número de operaciones.
 
-El flag `active` marca chunks con material que cae. La Fase 2 lo activa al escribir arena, pero todavía no lo limpia automáticamente: la gestión de activación pertenece a la Fase 4.
+El flag `active` marca chunks con material que cae. Durante la Fase 4 se mantiene
+de forma incremental al editar y se recalcularon los flags afectados tras cada
+fase dentro de `World::apply_moves`, comprobando el buffer al que apuntaba la
+simulación (`back` después de aplicar las intenciones ganadoras).
 
 ## 5. Outbox determinista
 
 Cada chunk puede intentar mover partículas fuera de sus límites. El outbox registra esas intenciones sin escribir directamente en el chunk vecino.
 
-- Entradas: `OUTBOX_ENTRIES_PER_CHUNK = 488`.
+- Entradas conceptuales: `OUTBOX_ENTRIES_PER_CHUNK = 488`.
   - 6 caras × 64 celdas = 384.
   - 12 aristas × 8 celdas = 96.
   - 8 esquinas × 1 celda = 8.
-- Cada entrada: `u32 target_index` + `u32 source_index` = 8 bytes.
+- Cada entrada conceptual: `u32 target_index` + `u32 source_index` = 8 bytes.
 - Contadores: 26 vecinos × `u16` = 52 bytes.
 - Stride sin padding: 3.956 bytes.
 - Stride alineado a 64 B: **3.968 bytes**.
 - Total: `4096 × 3968 = 16.252.928` bytes.
 
-El orden de drenaje debe ser determinista. Si dos chunks compiten por la misma celda, la regla de resolución se fija en la Fase 4 y se prueba con escenarios reproducibles.
+### 5.1 Implementación práctica en la Fase 4
+
+`sand3d-core::simulation` define el contrato que ya se usa:
+
+- `MoveIntent { source, target, material }`.
+- `ChunkScratch` con las intenciones generadas por un worker y los chunk ids
+  simulados.
+- `SimulationStats` con propuestas, aplicaciones y bloqueos.
+
+En lugar de una cola con memoria reservada fija, el worker propietario del chunk
+adjunta los movimientos a su propio scratch. Esto preserva el aislamiento sin
+locks: cada worker escribe solo en su lista privada.
+
+Tras la barrera de fase, el runtime/núcleo fusiona los scratches, ordena por
+`(target, source)` y aplica la intención ganadora. Si la celda destino sigue
+ocupada, la intención se bloquea y la arena permanece en su fuente.
+
+El layout reservado del outbox fijo queda como representación futura/optimización,
+no como frontera del autómata actual.
 
 ## 6. Concurrencia
 
@@ -236,13 +270,16 @@ pub enum Phase { Red, Black }
 
 ```rust
 pub trait ChunkScheduler {
-    fn execute<F>(&mut self, phase: Phase, chunks: &[u32], task: F)
+    fn execute<F>(&mut self, phase: Phase, chunks: &[u32], task: F) -> Vec<ChunkScratch>
     where
-        F: Fn(u32) + Sync;
+        F: Fn(u32, &mut ChunkScratch) + Sync;
 }
 ```
 
-El contrato exige visitar cada chunk exactamente una vez. El closure puede leer datos compartidos y escribir solo en el chunk que recibe. `SingleThreadScheduler` implementa el contrato de forma trivial y `NativeScheduler` lo paraleliza con hilos de sistema.
+El contrato exige visitar cada chunk exactamente una vez. La tarea recibe el id
+del chunk y un scratch privado del worker actual; puede leer el estado compartido
+y proponer movimientos sin escribir vóxeles. Los resultados se devuelven en un
+vector de scratches y los fusiona el coordinador principal.
 
 `Phase::order(tick, alternate)` decide el orden Rojo/Negro del tick. Alternar en ticks impares evita que una fase gane siempre los conflictos entre celdas vecinas.
 
@@ -256,6 +293,9 @@ pub struct SandRuntime {
     commands: CommandQueue,
     paused: bool,
     last_stats: TickStats,
+    backend: Backend,
+    scheduler_config: SchedulerConfig,
+    phase_chunks: [Vec<u32>; 2],
 }
 ```
 
@@ -267,7 +307,14 @@ Responsabilidades:
 - ejecutar `World::tick` o `World::tick_with` cuando no está en pausa,
 - exponer `last_stats`, `snapshot()` y `dirty_chunks()`.
 
-En pausa, el contador de tick no avanza pero las ediciones sí se aplican y se publican sus estadísticas. `tick_with` recibe el gancho de simulación y es el punto donde la Fase 4 conectará el scheduler y el autómata.
+`Backend` encapsula el scheduler nativo o el oráculo monohilo. El runtime
+almacena también las listas de chunks por fase derivadas de la configuración del
+mundo, con lo que los mundos pequeños de test ya no dependen de IDs absolutos de
+4096 chunks.
+
+En pausa, el contador de tick no avanza pero las ediciones sí se aplican y se
+publican sus estadísticas. `tick_with` recibe el gancho de simulación y es el
+punto donde se conecta el scheduler y el autómata.
 
 ### 7.4 Comandos
 
@@ -396,6 +443,16 @@ Primer benchmark del scheduler (`scheduler_bench`, i5-7400 de 4 núcleos, 1024 o
  2 threads:  9785.0 us/tick   1.28x
  4 threads:  6128.9 us/tick   2.05x
 ```
+
+Benchmark del autómata sobre la escena demo determinista (`simulation_bench`, 120 ticks, mundo 128³):
+
+```text
+ 1 thread:  4278.2 us/tick
+ 2 threads:  4114.1 us/tick
+ 4 threads:  3864.0 us/tick
+```
+
+El backend nativo se mantiene por debajo del presupuesto de 16.6 ms/tick en el escenario medido.
 
 El juego podrá bajar frecuencia de simulación, reducir la región activa o ampliar el radio de dirty chunks según el presupuesto.
 

@@ -445,3 +445,45 @@ Implementar `NativeScheduler` con `std::thread::scope`:
 - Un pool persistente con hilos park/unpark puede sustituir la implementación interna sin cambiar `ChunkScheduler` ni el contrato de determinismo.
 - Si el perfil muestra que la creación de hilos es el cuello de botella, se abordará como optimización medida, no como rediseño.
 
+---
+
+## ADR-020 — Outbox por worker con scratch y fusión determinista
+
+**Fecha:** 2026-12-02
+**Estado:** Aceptada
+
+### Contexto
+
+La Fase 3 dejó un scheduler que delega en una tarea por chunk. La Fase 4 necesita que
+esos workers propongan movimientos sin escribir vóxeles compartidos y sin
+introducir `Mutex`/`RwLock`. Al mismo tiempo, el diseño original contemplaba un
+outbox con memoria reservada fija.
+
+### Decisión
+
+Implementar el outbox práctico con `ChunkScratch` por worker:
+
+- un worker recibe un scratch privado;
+- `World::simulate_chunk` lee el `front` y appende `MoveIntent`;
+- el scratch registra además los chunk ids simulados;
+- tras la barrera de fase, el runtime/núcleo fusiona los scratches;
+- las intenciones se ordenan por `(target, source)`;
+- la fuente con índice más bajo gana un destino en conflicto;
+- si el destino ya está ocupado, la intención se bloquea.
+
+El trait `ChunkScheduler::execute` ahora devuelve `Vec<ChunkScratch>`, de modo que
+cada worker conserva su lista de forma independiente.
+
+### Consecuencias
+
+- No hay escritura concurrente en vóxeles ni locks en el outbox.
+- La fusión y resolución son deterministas y no dependen del reparto de chunks.
+- La memoria del scratch es dinámica y no consume la capacidad reservada para un
+  outbox fijo en la arena canónica.
+- La lógica de activación se recalcula sobre el estado al que apunta la simulación
+  (`back`) después de aplicar las intenciones.
+- El coste actual de fusionar y ordenar por tick debe medirse con
+  `simulation_bench`; si domina, se optimizará sin cambiar la semántica.
+- El coordinador WASM futuro podrá mapear un batch a un scratch por worker sin
+  cambiar el contrato lógico.
+

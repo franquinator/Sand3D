@@ -24,7 +24,7 @@ fn main() {
     const WORK: u64 = 1024;
 
     let sink = AtomicU64::new(0);
-    let task = |chunk: u32| {
+    let task = |chunk: u32, _scratch: &mut sand3d_core::ChunkScratch| {
         let mut acc = u64::from(chunk).wrapping_add(1);
         for step in 0..WORK {
             acc = black_box(acc.wrapping_mul(6364136223846793005).wrapping_add(step));

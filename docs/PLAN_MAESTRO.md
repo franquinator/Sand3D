@@ -147,37 +147,39 @@ Riesgos:
 
 ### Fase 4 — Autómata de arena y comandos
 
+**Estado: completada (núcleo).**
+
 Objetivo: simulación visible y editable.
 
 Tareas:
 
-1. Regla de caída: intentar abajo, luego diagonales laterales.
-2. Movimiento dentro del chunk y outbox para cruzar límites.
-3. Drenaje determinista de outboxes.
-4. Resolución de colisiones entre intenciones.
-5. Comandos `SetVoxel`, `Brush`, `Clear`, `Pause`, `Resume`.
-6. Aplicación de comandos al inicio del tick.
-7. Tests de conservación, estabilidad y escenarios con colisiones.
-8. Perfilado del tick.
+1. Regla de caída: intentar abajo, luego diagonales laterales. ✅
+2. Movimiento dentro del chunk y outbox para cruzar límites. ✅ (scratch por worker + fusión determinista)
+3. Drenaje determinista de outboxes. ✅ (orden estable por `(target, source)`)
+4. Resolución de colisiones entre intenciones. ✅ (la fuente más baja gana; destino ocupado bloquea)
+5. Comandos `SetVoxel`, `Brush`, `Clear`, `Pause`, `Resume`. ✅
+6. Aplicación de comandos al inicio del tick. ✅
+7. Tests de conservación, estabilidad y escenarios con colisiones. ✅
+8. Perfilado del tick. ✅ (autómata real en escena demo + benchmark `simulation_bench`)
 
 Entregables:
 
-- Autómata de arena funcional.
-- Outbox determinista.
-- Cola de comandos integrada.
-- Tests de regresión y benchmark.
+- Autómata de arena funcional. ✅
+- Outbox determinista. ✅
+- Cola de comandos integrada. ✅
+- Tests de regresión y benchmark. ✅ (`scheduler_bench` sintético y `simulation_bench` del escenario demo).
 
 Criterios de aceptación:
 
-- La arena cae y se estabiliza.
-- No se duplican ni desaparecen vóxeles.
-- Dos ejecuciones con los mismos comandos producen el mismo hash.
-- Los comandos no rompen el tick en curso.
+- La arena cae y se estabiliza. ✅ Verificado con gravedad, reposo y escenas con paredes.
+- No se duplican ni desaparecen vóxeles. ✅ Verificado con conservación de masa y escenarios de colisión.
+- Dos ejecuciones con los mismos comandos producen el mismo hash. ✅ Comparación nativo/monohilo y orden de fusión.
+- Los comandos no rompen el tick en curso. ✅ Cola FIFO aplicada al inicio del tick; pausa conserva las ediciones.
 
 Riesgos:
 
-- Sesgo direccional. Mitigación: orden de vecinos fijo y alternancia de fase.
-- Explosión de outbox. Mitigación: dimensionar y medir; el máximo teórico ya está reservado.
+- Sesgo direccional. Mitigación: cuatro direcciones rotadas por tick.
+- Explosión de outbox. Mitigación: scratch con crecimiento dinámico y orden determinista; dimensionar con `simulation_bench`.
 
 ### Fase 5 — Render instanciado
 

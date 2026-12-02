@@ -33,6 +33,8 @@ mod native {
         tick_count: u64,
         tick_time: Duration,
         tick_samples: u32,
+        last_frame: Option<Instant>,
+        simulation_accumulator: Duration,
     }
 
     impl Sand3dApp {
@@ -64,10 +66,10 @@ mod native {
             let renderer =
                 Renderer::new(surface, &adapter, device, queue, size.width, size.height)?;
 
-            // Phase 2: build the real world headlessly and tick it every frame.
-            // The renderer still only clears; the instanced voxel pass lands in
-            // Phase 5. Ticking now validates the double-buffer lifecycle and
-            // provides the first timing counters.
+            // Phase 4: build the real world headlessly and advance it at a
+            // fixed 60 Hz while the renderer keeps drawing. The instanced voxel
+            // pass lands in Phase 5; the fixed step already keeps the sand
+            // speed independent of monitor refresh rate.
             let runtime = SandRuntime::with_demo_scene(world)?;
             let world_ref = runtime.world();
             log::info!(
@@ -133,24 +135,42 @@ mod native {
                 }
                 WindowEvent::RedrawRequested => {
                     if let Some(runtime) = &mut self.runtime {
-                        let started = Instant::now();
-                        let stats = runtime.tick();
-                        self.tick_time += started.elapsed();
-                        self.tick_samples += 1;
-                        self.tick_count += 1;
+                        const STEP: Duration = Duration::from_micros(16_667);
+                        const MAX_CATCH_UP: Duration = Duration::from_millis(250);
 
-                        if self.tick_count.is_multiple_of(120) {
-                            let average_us = self.tick_time.as_secs_f64() * 1e6
-                                / f64::from(self.tick_samples.max(1));
-                            log::info!(
-                                "tick={} avg={average_us:.1}us dirty={} active={} front={}",
-                                stats.tick,
-                                stats.dirty_chunks,
-                                stats.active_chunks,
-                                runtime.snapshot().front_buffer,
-                            );
-                            self.tick_time = Duration::ZERO;
-                            self.tick_samples = 0;
+                        let now = Instant::now();
+                        let elapsed = self
+                            .last_frame
+                            .map_or(Duration::ZERO, |last| now.duration_since(last));
+                        self.last_frame = Some(now);
+                        self.simulation_accumulator += elapsed.min(MAX_CATCH_UP);
+
+                        while self.simulation_accumulator >= STEP {
+                            self.simulation_accumulator -= STEP;
+
+                            let started = Instant::now();
+                            let stats = runtime.tick();
+                            self.tick_time += started.elapsed();
+                            self.tick_samples += 1;
+                            self.tick_count += 1;
+
+                            if self.tick_count.is_multiple_of(120) {
+                                let average_us = self.tick_time.as_secs_f64() * 1e6
+                                    / f64::from(self.tick_samples.max(1));
+                                log::info!(
+                                    "tick={} avg={average_us:.1}us sim_chunks={} moves={}/{} blocked={} dirty={} active={} front={}",
+                                    stats.tick,
+                                    stats.simulated_chunks,
+                                    stats.moves_applied,
+                                    stats.moves_proposed,
+                                    stats.moves_blocked,
+                                    stats.dirty_chunks,
+                                    stats.active_chunks,
+                                    runtime.snapshot().front_buffer,
+                                );
+                                self.tick_time = Duration::ZERO;
+                                self.tick_samples = 0;
+                            }
                         }
                     }
 
@@ -165,10 +185,10 @@ mod native {
         }
 
         fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-            // Phase 2 still uses a continuous redraw loop. The world ticks once
-            // per frame so the double-buffer lifecycle and the timing counters
-            // are exercised. Fixed-rate simulation and frame pacing arrive with
-            // the scheduler in Phase 3.
+            // Render continuously; RedrawRequested advances the simulation on a
+            // fixed 60 Hz accumulator so sand speed does not depend on display
+            // refresh rate. Frame pacing and presentation policy belong to the
+            // final game renderer.
             if let Some(window) = &self.window {
                 window.request_redraw();
             }

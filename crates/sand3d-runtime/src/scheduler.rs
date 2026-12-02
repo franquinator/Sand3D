@@ -9,7 +9,7 @@
 //! and a single atomic work counter, so no `Mutex`/`RwLock` appears anywhere in
 //! the dispatch path.
 
-use sand3d_core::{CHUNK_COUNT, CHUNK_STRIDE_Y, CHUNK_STRIDE_Z, CHUNKS_PER_AXIS_X};
+use sand3d_core::{CHUNK_COUNT, CHUNK_STRIDE_Y, CHUNK_STRIDE_Z, CHUNKS_PER_AXIS_X, ChunkScratch};
 
 /// Disjoint simulation phase of the spatial checkerboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -83,11 +83,13 @@ impl Default for SchedulerConfig {
 /// Executes a closure over the chunk ids of one checkerboard phase.
 ///
 /// Implementations must guarantee that every chunk in `chunks` is visited
-/// exactly once. The closure may write only to the data owned by that chunk.
+/// exactly once. Each invocation receives a scratch owned by the current
+/// worker, so tasks never write to shared voxel memory. The returned scratches
+/// are merged by the coordinator after the phase barrier.
 pub trait ChunkScheduler {
-    fn execute<F>(&mut self, phase: Phase, chunks: &[u32], task: F)
+    fn execute<F>(&mut self, phase: Phase, chunks: &[u32], task: F) -> Vec<ChunkScratch>
     where
-        F: Fn(u32) + Sync;
+        F: Fn(u32, &mut ChunkScratch) + Sync;
 }
 
 /// Reference implementation and determinism oracle.
@@ -98,13 +100,18 @@ pub trait ChunkScheduler {
 pub struct SingleThreadScheduler;
 
 impl ChunkScheduler for SingleThreadScheduler {
-    fn execute<F>(&mut self, _phase: Phase, chunks: &[u32], task: F)
+    fn execute<F>(&mut self, _phase: Phase, chunks: &[u32], task: F) -> Vec<ChunkScratch>
     where
-        F: Fn(u32) + Sync,
+        F: Fn(u32, &mut ChunkScratch) + Sync,
     {
-        for &chunk in chunks {
-            task(chunk);
+        if chunks.is_empty() {
+            return Vec::new();
         }
+        let mut scratch = ChunkScratch::with_capacity(chunks.len() * 8);
+        for &chunk in chunks {
+            task(chunk, &mut scratch);
+        }
+        vec![scratch]
     }
 }
 
@@ -162,7 +169,7 @@ mod tests {
         let chunks = chunks_for_phase(Phase::Red);
         let visits: Vec<AtomicU32> = (0..CHUNK_COUNT).map(|_| AtomicU32::new(0)).collect();
         let mut scheduler = SingleThreadScheduler;
-        scheduler.execute(Phase::Red, &chunks, |chunk| {
+        scheduler.execute(Phase::Red, &chunks, |chunk, _scratch| {
             visits[chunk as usize].fetch_add(1, Ordering::Relaxed);
         });
         for &chunk in &chunks {

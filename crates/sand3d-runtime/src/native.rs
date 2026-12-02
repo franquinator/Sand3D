@@ -12,6 +12,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use sand3d_core::ChunkScratch;
+
 use crate::scheduler::{ChunkScheduler, Phase, SchedulerConfig};
 
 /// Native backend that runs one phase across scoped system threads.
@@ -49,36 +51,45 @@ impl Default for NativeScheduler {
 }
 
 impl ChunkScheduler for NativeScheduler {
-    fn execute<F>(&mut self, _phase: Phase, chunks: &[u32], task: F)
+    fn execute<F>(&mut self, _phase: Phase, chunks: &[u32], task: F) -> Vec<ChunkScratch>
     where
-        F: Fn(u32) + Sync,
+        F: Fn(u32, &mut ChunkScratch) + Sync,
     {
         if chunks.is_empty() {
-            return;
+            return Vec::new();
         }
 
-        let workers = self.worker_threads.min(chunks.len());
-        if workers <= 1 {
+        let workers = self.worker_threads.min(chunks.len()).max(1);
+        let per_worker = chunks.len().div_ceil(workers).max(1);
+        let mut scratches: Vec<ChunkScratch> = (0..workers)
+            .map(|_| ChunkScratch::with_capacity(per_worker * 8))
+            .collect();
+
+        if workers == 1 {
+            let scratch = &mut scratches[0];
             for &chunk in chunks {
-                task(chunk);
+                task(chunk, scratch);
             }
-            return;
+            return scratches;
         }
 
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
+            for scratch in scratches.iter_mut() {
+                let next = &next;
+                let task = &task;
+                scope.spawn(move || {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
                         let Some(&chunk) = chunks.get(index) else {
                             break;
                         };
-                        task(chunk);
+                        task(chunk, scratch);
                     }
                 });
             }
         });
+        scratches
     }
 }
 
@@ -92,7 +103,7 @@ mod tests {
         let visits: Vec<AtomicU32> = (0..sand3d_core::CHUNK_COUNT)
             .map(|_| AtomicU32::new(0))
             .collect();
-        scheduler.execute(phase, chunks, |chunk| {
+        scheduler.execute(phase, chunks, |chunk, _scratch| {
             visits[chunk as usize].fetch_add(1, Ordering::Relaxed);
         });
         visits
@@ -129,7 +140,7 @@ mod tests {
 
         let mut scheduler = NativeScheduler::new(4);
         let visited = AtomicBool::new(false);
-        scheduler.execute(Phase::Red, &[], |_| {
+        scheduler.execute(Phase::Red, &[], |_, _| {
             visited.store(true, Ordering::Relaxed);
         });
         assert!(!visited.load(Ordering::Relaxed));
@@ -148,7 +159,7 @@ mod tests {
         let visits: Vec<AtomicU32> = (0..sand3d_core::CHUNK_COUNT)
             .map(|_| AtomicU32::new(0))
             .collect();
-        scheduler.execute(Phase::Red, &chunks, |chunk| {
+        scheduler.execute(Phase::Red, &chunks, |chunk, _scratch| {
             visits[chunk as usize].fetch_add(1, Ordering::Relaxed);
         });
         assert_eq!(visits[7].load(Ordering::Relaxed), 1);

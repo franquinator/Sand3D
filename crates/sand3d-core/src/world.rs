@@ -27,6 +27,7 @@ use crate::chunk::ChunkMeta;
 use crate::command::WorldCommand;
 use crate::config::{WorldConfig, WorldConfigError};
 use crate::material::Material;
+use crate::simulation::{ChunkScratch, MoveIntent, SimulationStats};
 use crate::voxel::{FIELD_COUNT, VoxelBuffer};
 
 /// Errors returned while constructing a world.
@@ -72,6 +73,14 @@ pub struct TickStats {
     pub resynced_chunks: u32,
     /// Bytes copied while resynchronising.
     pub resynced_bytes: u64,
+    /// Active chunks scanned by the sand automaton.
+    pub simulated_chunks: u32,
+    /// Movement intentions generated before conflict resolution.
+    pub moves_proposed: u64,
+    /// Movement intentions applied to the back buffer.
+    pub moves_applied: u64,
+    /// Movement intentions rejected by conflict resolution or occupancy.
+    pub moves_blocked: u64,
 }
 
 /// Result of an internal resynchronisation pass.
@@ -143,6 +152,14 @@ impl WorldLayout {
     }
 
     #[inline(always)]
+    fn chunk_index_of_linear(&self, index: usize) -> usize {
+        let x = index % self.width;
+        let y = (index / self.width) % self.height;
+        let z = index / (self.width * self.height);
+        self.chunk_index_at(x, y, z)
+    }
+
+    #[inline(always)]
     fn chunk_coords(&self, chunk: usize) -> (usize, usize, usize) {
         let cx = chunk % self.chunks_x;
         let cy = (chunk / self.chunk_stride_y) % self.chunks_y;
@@ -176,6 +193,7 @@ pub struct World {
     front_id: u8,
     tick: u64,
     last_stats: TickStats,
+    simulation: SimulationStats,
 }
 
 impl World {
@@ -203,6 +221,7 @@ impl World {
             front_id: 0,
             tick: 0,
             last_stats: TickStats::default(),
+            simulation: SimulationStats::default(),
         })
     }
 
@@ -346,6 +365,47 @@ impl World {
         }
     }
 
+    /// Chunk coordinates `(cx, cy, cz)` for a chunk id, or `None` if the id is
+    /// outside this world.
+    #[inline]
+    pub fn chunk_coords(&self, chunk: usize) -> Option<(usize, usize, usize)> {
+        if chunk >= self.layout.chunk_count() {
+            return None;
+        }
+        Some(self.layout.chunk_coords(chunk))
+    }
+
+    /// Checkerboard colour of a chunk: `(cx + cy + cz) & 1`.
+    ///
+    /// `0` is the red phase and `1` is the black phase, matching
+    /// `sand3d_runtime::Phase` without making the core depend on the runtime.
+    #[inline]
+    pub fn chunk_parity(&self, chunk: usize) -> Option<u8> {
+        let (cx, cy, cz) = self.chunk_coords(chunk)?;
+        Some(((cx + cy + cz) & 1) as u8)
+    }
+
+    /// Returns the chunk ids of one checkerboard colour in ascending order.
+    ///
+    /// This is the config-aware equivalent of `runtime::chunks_for_phase`; it
+    /// works for the default 128^3 world and for small test worlds.
+    pub fn chunks_for_parity(&self, parity: u8) -> Vec<u32> {
+        let parity = parity & 1;
+        (0..self.layout.chunk_count())
+            .filter(|&chunk| {
+                let (cx, cy, cz) = self.layout.chunk_coords(chunk);
+                ((cx + cy + cz) & 1) as u8 == parity
+            })
+            .map(|chunk| chunk as u32)
+            .collect()
+    }
+
+    /// `true` if the chunk is currently flagged as containing falling material.
+    #[inline]
+    pub fn is_chunk_active(&self, chunk: usize) -> bool {
+        self.chunk_meta.get(chunk).is_some_and(ChunkMeta::is_active)
+    }
+
     /// Reads a voxel. Out-of-bounds coordinates return `Material::Empty`.
     #[inline]
     pub fn get(&self, x: usize, y: usize, z: usize) -> Material {
@@ -390,6 +450,209 @@ impl World {
             .iter()
             .filter(|&&candidate| candidate == value)
             .count() as u64
+    }
+
+    /// Stable hash of the visible world state.
+    ///
+    /// The hash covers every front-buffer field and the tick counter, so two
+    /// runs that produce the same state always compare equal. It is used by the
+    /// determinism tests; it is not a cryptographic hash.
+    pub fn content_hash(&self) -> u64 {
+        let mut hash = self.front.content_hash();
+        hash ^= self.tick.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash
+    }
+
+    /// Appends movement intentions for one active chunk.
+    ///
+    /// The front buffer is the only source of truth; this method never writes
+    /// to either buffer. Intentions go to the caller-owned [`ChunkScratch`], so
+    /// several workers can call this concurrently through an immutable
+    /// `&World`.
+    pub fn simulate_chunk(&self, chunk: usize, scratch: &mut ChunkScratch) {
+        if chunk >= self.layout.chunk_count() || !self.chunk_meta[chunk].is_active() {
+            return;
+        }
+
+        let chunk_size = self.layout.chunk_size;
+        let (cx, cy, cz) = self.layout.chunk_coords(chunk);
+        let x0 = cx * chunk_size;
+        let y0 = cy * chunk_size;
+        let z0 = cz * chunk_size;
+        // Rotate the diagonal preference every tick so a pile does not lean
+        // permanently towards +X or +Z.
+        let rotation = (self.tick as usize) & 3;
+
+        for local_z in 0..chunk_size {
+            let z = z0 + local_z;
+            for local_y in 0..chunk_size {
+                let y = y0 + local_y;
+                for local_x in 0..chunk_size {
+                    let x = x0 + local_x;
+                    let index = self.layout.linear(x, y, z);
+                    if self.front.material(index) != Material::Sand {
+                        continue;
+                    }
+
+                    if y > 0 {
+                        let below = index - self.layout.width;
+                        if self.front.material(below) == Material::Empty {
+                            scratch.push(index, below, Material::Sand);
+                            continue;
+                        }
+                    }
+
+                    if let Some(target) = self.diagonal_target(x, y, z, rotation) {
+                        scratch.push(index, target, Material::Sand);
+                    }
+                }
+            }
+        }
+
+        scratch.record_simulated_chunk(chunk as u32);
+    }
+
+    /// Merges worker scratches, resolves destination conflicts and applies the
+    /// winning moves to the back buffer.
+    ///
+    /// Intentions are sorted by `(target, source)`, so the result does not
+    /// depend on which worker produced them. The lowest source index wins a
+    /// contested target. A winner is also skipped if the target is already
+    /// occupied in the back buffer, which happens when the previous
+    /// checkerboard phase moved sand there.
+    pub fn apply_moves(&mut self, scratches: &[ChunkScratch]) -> SimulationStats {
+        let mut stats = SimulationStats::default();
+        for scratch in scratches {
+            stats.simulated_chunks += scratch.simulated_chunks();
+            stats.moves_proposed += scratch.move_count() as u64;
+        }
+
+        let mut moves: Vec<MoveIntent> = Vec::with_capacity(stats.moves_proposed as usize);
+        for scratch in scratches {
+            moves.extend_from_slice(scratch.moves());
+        }
+
+        if !moves.is_empty() {
+            moves.sort_unstable_by_key(|intent| (intent.target, intent.source));
+
+            let mut cursor = 0;
+            while cursor < moves.len() {
+                let target = moves[cursor].target;
+                let winner = moves[cursor];
+                cursor += 1;
+
+                // Every other intention for the same target loses.
+                while cursor < moves.len() && moves[cursor].target == target {
+                    stats.moves_blocked += 1;
+                    cursor += 1;
+                }
+
+                let target_index = target as usize;
+                if self.back.material(target_index) != Material::Empty {
+                    stats.moves_blocked += 1;
+                    continue;
+                }
+
+                let source_index = winner.source as usize;
+                if self.front.material(source_index) != winner.material {
+                    stats.moves_blocked += 1;
+                    continue;
+                }
+
+                self.back.set_material(source_index, Material::Empty);
+                self.back.set_material(target_index, winner.material);
+
+                let source_chunk = self.layout.chunk_index_of_linear(source_index);
+                let target_chunk = self.layout.chunk_index_of_linear(target_index);
+                self.chunk_meta[source_chunk].mark_dirty();
+                self.chunk_meta[target_chunk].mark_dirty();
+                stats.moves_applied += 1;
+            }
+        }
+
+        // Active flags must reflect the *back* buffer, not the front snapshot:
+        // a previous phase may already have moved sand into a chunk, and a
+        // chunk may have lost its last sand this phase. Rescan every chunk we
+        // simulated plus every destination touched by an intention.
+        let mut rescan: Vec<u32> = Vec::new();
+        for scratch in scratches {
+            rescan.extend_from_slice(scratch.simulated_chunk_ids());
+        }
+        for intent in &moves {
+            rescan.push(self.layout.chunk_index_of_linear(intent.target as usize) as u32);
+        }
+        rescan.sort_unstable();
+        rescan.dedup();
+        for chunk in rescan {
+            if self.chunk_contains(&self.back, chunk as usize, Material::Sand) {
+                self.chunk_meta[chunk as usize].mark_active();
+            } else {
+                self.chunk_meta[chunk as usize].clear_active();
+            }
+        }
+
+        self.simulation.add(stats);
+        stats
+    }
+
+    /// Recomputes every active flag from the front buffer.
+    ///
+    /// Normal edits maintain the flag incrementally. This scan is for loaded
+    /// worlds, tooling and diagnostics; it visits the whole volume.
+    pub fn refresh_active_flags(&mut self) {
+        for chunk in 0..self.layout.chunk_count() {
+            if self.chunk_contains(&self.front, chunk, Material::Sand) {
+                self.chunk_meta[chunk].mark_active();
+            } else {
+                self.chunk_meta[chunk].clear_active();
+            }
+        }
+    }
+
+    fn diagonal_target(&self, x: usize, y: usize, z: usize, rotation: usize) -> Option<usize> {
+        if y == 0 {
+            return None;
+        }
+        const DIRECTIONS: [[isize; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        let target_y = y - 1;
+        for step in 0..4 {
+            let [dx, dz] = DIRECTIONS[(step + rotation) & 3];
+            let nx = x as isize + dx;
+            let nz = z as isize + dz;
+            if nx < 0 || nz < 0 {
+                continue;
+            }
+            let (nx, nz) = (nx as usize, nz as usize);
+            if nx >= self.layout.width || nz >= self.layout.depth {
+                continue;
+            }
+            let target = self.layout.linear(nx, target_y, nz);
+            if self.front.material(target) == Material::Empty {
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    fn chunk_contains(&self, buffer: &VoxelBuffer, chunk: usize, material: Material) -> bool {
+        let chunk_size = self.layout.chunk_size;
+        let (cx, cy, cz) = self.layout.chunk_coords(chunk);
+        let x0 = cx * chunk_size;
+        let y0 = cy * chunk_size;
+        let z0 = cz * chunk_size;
+        for local_z in 0..chunk_size {
+            for local_y in 0..chunk_size {
+                let start = self.layout.linear(x0, y0 + local_y, z0 + local_z);
+                if buffer.materials()[start..start + chunk_size]
+                    .iter()
+                    .any(|&value| value == material.as_u8())
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Applies one command. Returns the number of voxels written.
@@ -462,10 +725,12 @@ impl World {
         let resync = self.resync_dirty();
         let (commands_applied, changed_voxels) = self.apply_commands(commands);
 
+        self.simulation = SimulationStats::default();
         simulate(self);
 
         self.swap_buffers();
 
+        let simulation = self.simulation;
         let stats = TickStats {
             tick: self.tick + 1,
             commands_applied,
@@ -474,6 +739,10 @@ impl World {
             active_chunks: self.active_chunk_count(),
             resynced_chunks: resync.chunks,
             resynced_bytes: resync.bytes,
+            simulated_chunks: simulation.simulated_chunks,
+            moves_proposed: simulation.moves_proposed,
+            moves_applied: simulation.moves_applied,
+            moves_blocked: simulation.moves_blocked,
         };
         self.tick += 1;
         self.last_stats = stats;
@@ -892,5 +1161,135 @@ mod tests {
     fn world_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<World>();
+    }
+
+    fn run_automaton_tick(world: &mut World, reverse: bool) {
+        world.tick_with(&[], |world| {
+            for parity in [0u8, 1] {
+                let mut chunks = world.chunks_for_parity(parity);
+                if reverse {
+                    chunks.reverse();
+                }
+                let mut scratch = ChunkScratch::new();
+                for chunk in chunks {
+                    world.simulate_chunk(chunk as usize, &mut scratch);
+                }
+                world.apply_moves(&[scratch]);
+            }
+        });
+    }
+
+    #[test]
+    fn sand_falls_one_voxel_per_tick() {
+        let mut world = small_world();
+        assert!(world.set(2, 4, 2, Material::Sand));
+
+        run_automaton_tick(&mut world, false);
+        assert_eq!(world.get(2, 4, 2), Material::Empty);
+        assert_eq!(world.get(2, 3, 2), Material::Sand);
+        assert_eq!(world.count_material(Material::Sand), 1);
+
+        run_automaton_tick(&mut world, false);
+        assert_eq!(world.get(2, 2, 2), Material::Sand);
+    }
+
+    #[test]
+    fn sand_rests_on_a_wall_floor_without_disappearing() {
+        let mut world = small_world();
+        for z in 0..16 {
+            for x in 0..16 {
+                world.set(x, 0, z, Material::Wall);
+            }
+        }
+        for y in 1..=6 {
+            world.set(5, y, 5, Material::Sand);
+        }
+
+        for _ in 0..32 {
+            run_automaton_tick(&mut world, false);
+        }
+
+        assert_eq!(world.count_material(Material::Sand), 6);
+        assert_eq!(world.get(5, 1, 5), Material::Sand);
+    }
+
+    #[test]
+    fn conflicting_diagonals_choose_the_lowest_source() {
+        let mut world = small_world();
+        // Both sources fall diagonally into (2, 4, 2); the cells below them
+        // are blocked so the horizontal preference matters.
+        assert!(world.set(1, 4, 2, Material::Wall));
+        assert!(world.set(3, 4, 2, Material::Wall));
+        assert!(world.set(4, 4, 2, Material::Wall));
+        assert!(world.set(1, 5, 2, Material::Sand));
+        assert!(world.set(3, 5, 2, Material::Sand));
+
+        run_automaton_tick(&mut world, false);
+
+        assert_eq!(world.count_material(Material::Sand), 2);
+        assert_eq!(world.get(2, 4, 2), Material::Sand);
+        assert_eq!(world.get(1, 5, 2), Material::Empty, "lowest index wins");
+        assert_eq!(world.get(3, 5, 2), Material::Sand);
+    }
+
+    #[test]
+    fn diagonal_move_crosses_a_chunk_boundary() {
+        let mut world = small_world();
+        // Source in chunk 0 at x = 7, target in the next chunk at x = 8.
+        assert!(world.set(7, 0, 1, Material::Wall));
+        assert!(world.set(7, 1, 1, Material::Sand));
+
+        let source_chunk = world.chunk_of(7, 1, 1).unwrap();
+        let target_chunk = world.chunk_of(8, 0, 1).unwrap();
+        assert_ne!(source_chunk, target_chunk);
+
+        run_automaton_tick(&mut world, false);
+
+        assert_eq!(world.get(7, 1, 1), Material::Empty);
+        assert_eq!(world.get(8, 0, 1), Material::Sand);
+        assert!(world.chunk_meta(source_chunk).unwrap().is_dirty());
+        assert!(world.chunk_meta(target_chunk).unwrap().is_dirty());
+        assert!(world.chunk_meta(target_chunk).unwrap().is_active());
+    }
+
+    #[test]
+    fn merge_order_does_not_change_the_result() {
+        fn run(reverse: bool) -> u64 {
+            let mut world = small_world();
+            for z in 0..16 {
+                for x in 0..16 {
+                    world.set(x, 0, z, Material::Wall);
+                }
+            }
+            for y in 1..=4 {
+                for z in 5..11 {
+                    for x in 5..11 {
+                        world.set(x, y, z, Material::Sand);
+                    }
+                }
+            }
+            for _ in 0..16 {
+                run_automaton_tick(&mut world, reverse);
+            }
+            world.content_hash()
+        }
+
+        assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn stale_active_chunks_are_cleared_after_scanning() {
+        let mut world = small_world();
+        assert!(world.set(1, 1, 1, Material::Sand));
+        assert!(world.is_chunk_active(0));
+
+        // Directly remove the sand from both buffers without clearing the flag.
+        let index = world.linear_index(1, 1, 1).unwrap();
+        world.front.set_material(index, Material::Empty);
+        world.back.set_material(index, Material::Empty);
+        assert!(world.is_chunk_active(0));
+
+        run_automaton_tick(&mut world, false);
+        assert!(!world.is_chunk_active(0));
     }
 }

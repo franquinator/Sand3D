@@ -10,6 +10,7 @@ pub mod config;
 pub mod index;
 pub mod layout;
 pub mod material;
+pub mod simulation;
 pub mod voxel;
 pub mod world;
 
@@ -19,5 +20,6 @@ pub use config::*;
 pub use index::*;
 pub use layout::*;
 pub use material::*;
+pub use simulation::{ChunkScratch, MoveIntent, SimulationStats};
 pub use voxel::{FIELD_COUNT, VoxelBuffer};
 pub use world::{TickStats, World, WorldError};
