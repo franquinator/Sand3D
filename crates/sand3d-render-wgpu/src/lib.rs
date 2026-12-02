@@ -561,16 +561,56 @@ impl Renderer {
     }
 
     fn rebuild_dirty_chunks(&mut self, world: &World) -> u32 {
-        let mut rebuilt = 0u32;
-        for chunk in 0..world.chunk_count() {
+        let chunk_count = world.chunk_count();
+        let mut needs_rebuild = vec![false; chunk_count];
+        for chunk in 0..chunk_count {
             let generation = world
                 .chunk_meta(chunk)
                 .map(|meta| meta.generation())
                 .unwrap_or(0);
-            if self.chunk_generation[chunk] == generation {
+            if self.chunk_generation[chunk] != generation {
+                needs_rebuild[chunk] = true;
+                let Some((cx, cy, cz)) = world.chunk_coords(chunk) else {
+                    continue;
+                };
+                let config = world.config();
+                let dims = [
+                    (config.size[0] / config.chunk_size) as usize,
+                    (config.size[1] / config.chunk_size) as usize,
+                    (config.size[2] / config.chunk_size) as usize,
+                ];
+                let neighbors = [
+                    (cx.wrapping_sub(1), cy, cz, cx > 0),
+                    (cx + 1, cy, cz, cx + 1 < dims[0]),
+                    (cx, cy.wrapping_sub(1), cz, cy > 0),
+                    (cx, cy + 1, cz, cy + 1 < dims[1]),
+                    (cx, cy, cz.wrapping_sub(1), cz > 0),
+                    (cx, cy, cz + 1, cz + 1 < dims[2]),
+                ];
+                let sx = dims[0];
+                let sy = dims[1];
+                for (nx, ny, nz, valid) in neighbors {
+                    if !valid {
+                        continue;
+                    }
+                    let nidx = nx + ny * sx + nz * sx * sy;
+                    if nidx < chunk_count {
+                        needs_rebuild[nidx] = true;
+                    }
+                }
+            }
+        }
+
+        let mut rebuilt = 0u32;
+        for chunk in 0..chunk_count {
+            if !needs_rebuild[chunk] {
                 continue;
             }
             rebuild_chunk_faces(world, chunk, &mut self.chunk_faces[chunk]);
+            let generation = world
+                .chunk_meta(chunk)
+                .map(|meta| meta.generation())
+                .unwrap_or(0);
             self.chunk_generation[chunk] = generation;
             rebuilt += 1;
         }
