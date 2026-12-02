@@ -1,5 +1,7 @@
 # Sand3D
 
+**[▶ Demo web](https://franquinator.github.io/Sand3D/)** · **[Descargar EXE (Windows)](https://github.com/franquinator/Sand3D/releases/latest/download/sand3d.exe)**
+
 Motor de simulación de arena 3D pensado como **librería integrable en un videojuego**, no como una demo cerrada. El mundo inicial es una región de **128 × 128 × 128 vóxeles** (2.097.152 vóxeles), con simulación determinista, doble buffer, chunks de 8³ y render WGPU por instancing de caras visibles.
 
 ## Estado actual
