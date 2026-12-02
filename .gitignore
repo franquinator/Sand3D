@@ -8,3 +8,4 @@
 .opencode/memory.jsonl
 .opencode/memory.jsonl.lock
 .DS_Store
+/web-dist

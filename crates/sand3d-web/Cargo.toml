@@ -11,7 +11,30 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-sand3d-app = { path = "../sand3d-app" }
+sand3d-core = { path = "../sand3d-core" }
+sand3d-render-wgpu = { path = "../sand3d-render-wgpu" }
+sand3d-runtime = { path = "../sand3d-runtime" }
+bytemuck.workspace = true
 console_error_panic_hook.workspace = true
+glam = "0.34.3"
+log.workspace = true
 wasm-bindgen.workspace = true
-web-sys.workspace = true
+wasm-bindgen-futures.workspace = true
+wgpu.workspace = true
+web-sys = { version = "0.3.107", features = [
+    "console",
+    "Window",
+    "Document",
+    "HtmlCanvasElement",
+    "Element",
+    "HtmlElement",
+    "Node",
+    "CssStyleDeclaration",
+    "MouseEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "EventTarget",
+    "Performance",
+    "DomRect",
+    "AddEventListenerOptions",
+] }

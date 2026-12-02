@@ -1654,10 +1654,17 @@ dependencies = [
 name = "sand3d-web"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "console_error_panic_hook",
- "sand3d-app",
+ "glam",
+ "log",
+ "sand3d-core",
+ "sand3d-render-wgpu",
+ "sand3d-runtime",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
+ "wgpu",
 ]
 
 [[package]]
