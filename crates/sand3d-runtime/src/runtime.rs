@@ -97,14 +97,21 @@ impl SandRuntime {
     /// applied even while paused, but the tick counter does not advance until
     /// simulation resumes.
     pub fn tick(&mut self) -> TickStats {
-        let mut edits = Vec::with_capacity(self.commands.len());
-        for command in self.commands.drain() {
-            match command {
-                WorldCommand::Pause => self.paused = true,
-                WorldCommand::Resume => self.paused = false,
-                edit => edits.push(edit),
-            }
-        }
+        self.tick_with(|_world| {})
+    }
+
+    /// Runs one tick with a simulation hook.
+    ///
+    /// The hook runs after commands are applied and before the buffer swap.
+    /// This is the seam the checkerboard scheduler uses in Phase 4: the hook can
+    /// borrow the scheduler, run both phases over the world's back buffer and
+    /// mark touched chunks dirty. While paused the hook is not called and the
+    /// tick counter does not advance, but queued edits are still applied.
+    pub fn tick_with<F>(&mut self, simulate: F) -> TickStats
+    where
+        F: FnOnce(&mut World),
+    {
+        let edits = self.take_edits();
 
         let stats = if self.paused {
             let (commands_applied, changed_voxels) = self.world.apply_commands(&edits);
@@ -118,11 +125,24 @@ impl SandRuntime {
                 resynced_bytes: 0,
             }
         } else {
-            self.world.tick(&edits)
+            self.world.tick_with(&edits, simulate)
         };
 
         self.last_stats = stats;
         stats
+    }
+
+    /// Drains the command queue, updating pause state on the way.
+    fn take_edits(&mut self) -> Vec<WorldCommand> {
+        let mut edits = Vec::with_capacity(self.commands.len());
+        for command in self.commands.drain() {
+            match command {
+                WorldCommand::Pause => self.paused = true,
+                WorldCommand::Resume => self.paused = false,
+                edit => edits.push(edit),
+            }
+        }
+        edits
     }
 
     /// Snapshot describing the state the renderer may consume next.
@@ -230,5 +250,54 @@ mod tests {
         assert!(snapshot.active_chunks > 0);
         assert!(snapshot.dirty_chunks > 0);
         assert_eq!(runtime.dirty_chunks().count() as u32, snapshot.dirty_chunks);
+    }
+
+    #[test]
+    fn tick_with_runs_the_simulation_hook_once() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let calls = AtomicU32::new(0);
+        let mut runtime = SandRuntime::new(small_config()).unwrap();
+        let stats = runtime.tick_with(|_world| {
+            calls.fetch_add(1, Ordering::Relaxed);
+        });
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.tick, 1);
+        assert_eq!(runtime.world().tick_count(), 1);
+    }
+
+    #[test]
+    fn paused_tick_does_not_run_the_simulation_hook() {
+        let mut runtime = SandRuntime::new(small_config()).unwrap();
+        runtime.pause();
+        let mut ran = false;
+        let stats = runtime.tick_with(|_world| ran = true);
+        assert!(!ran);
+        assert_eq!(stats.tick, 0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn scheduler_visits_both_phases_inside_a_tick() {
+        use crate::native::NativeScheduler;
+        use crate::scheduler::{ChunkScheduler, Phase, chunks_for_phase};
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let mut runtime = SandRuntime::new(small_config()).unwrap();
+        let mut scheduler = NativeScheduler::new(4);
+        let visits = AtomicU32::new(0);
+
+        let stats = runtime.tick_with(|_world| {
+            for phase in [Phase::Red, Phase::Black] {
+                let chunks = chunks_for_phase(phase);
+                scheduler.execute(phase, &chunks, |_chunk| {
+                    visits.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        });
+
+        assert_eq!(stats.tick, 1);
+        assert_eq!(visits.load(Ordering::Relaxed), 4096);
     }
 }

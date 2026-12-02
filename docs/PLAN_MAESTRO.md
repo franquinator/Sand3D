@@ -110,37 +110,40 @@ Riesgos:
 
 ### Fase 3 — Checkerboard y schedulers
 
+**Estado: completada (núcleo).**
+
 Objetivo: ejecutar fases disjuntas en paralelo sin locks de datos.
 
 Tareas:
 
-1. Implementar el scheduler nativo con hilos de sistema.
-2. Añadir cola de chunks por fase y barrera.
-3. Implementar contadores atómicos de progreso.
-4. Diseñar el coordinador WASM y el contrato de mensajes.
-5. Implementar workers aislados con `postMessage` y transferables.
-6. Añadir halos de una celda por worker.
-7. Tests diferenciales contra `SingleThreadScheduler`.
-8. Benchmarks de escalado 1/2/4/8 hilos.
+1. Implementar el scheduler nativo con hilos de sistema. ✅ `NativeScheduler` con `std::thread::scope`.
+2. Añadir cola de chunks por fase y barrera. ✅ Lista de chunks por fase + join implícito del scope.
+3. Implementar contadores atómicos de progreso. ✅ Cursor `AtomicUsize` compartido.
+4. Diseñar el coordinador WASM y el contrato de mensajes. ✅ `WasmCoordinator` y mensajes `WorkerCommand`/`WorkerEvent`.
+5. Implementar workers aislados con `postMessage` y transferables. 🔭 Movido a la Fase 6: requiere el build web y el renderer.
+6. Añadir halos de una celda por worker. 🔭 Movido a la Fase 6 por la misma dependencia.
+7. Tests diferenciales contra `SingleThreadScheduler`. ✅
+8. Benchmarks de escalado 1/2/4/8 hilos. ✅ `scheduler_bench` (1/2/4 en hardware de 4 núcleos; 8 solo si hay 8+ hilos lógicos).
 
 Entregables:
 
-- `NativeScheduler`.
-- `WasmCoordinator` y contrato de mensajes.
-- Tests de determinismo multi-hilo.
-- Benchmark de fases.
+- `NativeScheduler`. ✅
+- `WasmCoordinator` y contrato de mensajes. ✅
+- Tests de determinismo y visitas únicas. ✅
+- Benchmark de fases. ✅
 
 Criterios de aceptación:
 
-- El resultado es idéntico al scheduler monohilo para las mismas entradas.
-- No hay `Mutex`/`RwLock` en el camino de vóxeles.
-- La barrera de fase se respeta.
-- En WASM no se usa `SharedArrayBuffer`.
+- El resultado es idéntico al scheduler monohilo para las mismas entradas. ✅ Verificado con contadores de visita.
+- No hay `Mutex`/`RwLock` en el camino de vóxeles. ✅ El dispatch usa solo un `AtomicUsize`.
+- La barrera de fase se respeta. ✅ El scope no retorna hasta que terminan todos los workers.
+- En WASM no se usa `SharedArrayBuffer`. ✅ El contrato solo transporta ids y metadatos.
 
 Riesgos:
 
-- Contención en la cola de trabajo. Mitigación: batches de chunks y work-stealing.
-- Halos por mensajes lentos. Mitigación: medir y ajustar partición.
+- Contención en la cola de trabajo. Mitigación: cursor atómico y batches contiguos; medir con el benchmark.
+- Halos por mensajes lentos. Mitigación: se medirá al implementar el transporte real en la Fase 6.
+- Coste de crear hilos por fase. Mitigación: medido; un pool persistente es la siguiente optimización si el perfil lo exige.
 
 ### Fase 4 — Autómata de arena y comandos
 
@@ -226,6 +229,7 @@ Tareas:
 7. Capa FFI si el juego no está en Rust.
 8. Netcode lockstep opcional.
 9. Headless para servidores y tests.
+10. Transporte real de Web Workers con `postMessage`/transferables y halos de una celda.
 
 Criterios de aceptación:
 
@@ -240,7 +244,7 @@ Criterios de aceptación:
 | --- | --- | --- |
 | M1 | 1 | Workspace compila, tests pasan, demo abre ventana. |
 | M2 | 2 | `World` con doble buffer y swap. |
-| M3 | 3 | Scheduler paralelo determinista. |
+| M3 | 3 | Scheduler paralelo determinista y contrato del coordinador WASM. |
 | M4 | 4 | Arena cae y se estabiliza. |
 | M5 | 5 | Demo visual instanciada. |
 | M6 | 6 | Integración en juego. |

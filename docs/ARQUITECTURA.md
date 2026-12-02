@@ -23,8 +23,8 @@ Este documento describe la arquitectura vigente del motor. Distingue explícitam
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │ sand3d-runtime                                               │
-│ SandRuntime · Phase · ChunkScheduler · CommandQueue           │
-│ FrameSnapshot                                                 │
+│ SandRuntime · Phase · ChunkScheduler · NativeScheduler        │
+│ WasmCoordinator · CommandQueue · FrameSnapshot                │
 │ Única frontera de mutación para el juego.                    │
 └───────────────┬──────────────────────────────┬───────────────┘
                 │                              │
@@ -186,16 +186,19 @@ Esta decisión sustituye la restricción original de “sin instrucciones atómi
 
 ### 6.2 Backend nativo
 
-Diseño previsto:
+Implementado en la Fase 3 (`NativeScheduler`):
 
-- Un pool de hilos de sistema.
-- Cola de chunks activos por fase.
-- Work-stealing o partición estática; se decidirá con benchmark.
-- Barrera de fase entre Rojo y Negro.
-- Contadores atómicos de chunks completados.
-- Sin locks alrededor de la arena.
+- `std::thread::scope` crea hasta `worker_threads` hilos por fase.
+- Todos comparten un único `AtomicUsize` que actúa como cursor de trabajo.
+- Cada worker hace `fetch_add(1, Relaxed)` y procesa el chunk si el índice es válido; el reparto es dinámico y se auto-balancea.
+- El `scope` espera a todos los hilos al salir: esa es la barrera de fase.
+- No hay `Mutex`, `RwLock`, canales ni `Arc`; `task`, `chunks` y el cursor se prestan directamente a los hilos.
+- El número de workers se recorta al número de chunks de la fase.
 
-`sand3d-runtime` ya define `ChunkScheduler` y `SingleThreadScheduler`. El scheduler monohilo es el oráculo determinista contra el que se compararán los backends paralelos.
+Ventajas: implementación pequeña, segura (sin `unsafe`) y fácil de auditar.  
+Coste: crear hilos en cada fase. El benchmark sintético muestra que con cargas pequeñas domina ese coste y con cargas realistas el backend escala hasta ~2× en 4 núcleos. Un pool persistente puede sustituir la implementación interna sin cambiar el trait (ADR-019).
+
+`SingleThreadScheduler` sigue siendo el oráculo determinista contra el que se comparan los backends.
 
 ### 6.3 Backend WASM
 
@@ -206,15 +209,18 @@ Restricciones:
 - Workers aislados con `postMessage`.
 - Buffers transferibles para evitar copias dobles.
 
-Diseño previsto:
+Implementado en la Fase 3 (contrato y máquina de estados, agnósticos de plataforma):
 
-- El hilo principal actúa como coordinador.
-- Cada worker posee un subconjunto de chunks y un halo de una celda.
-- Al final de cada fase, los workers intercambian halos por mensajes.
-- El coordinador espera los mensajes `done`, aplica la barrera y lanza la fase siguiente.
-- El render recibe del coordinador un snapshot de caras visibles o los buffers necesarios.
+- `WasmCoordinator` vive en el hilo principal.
+- `begin_phase` incrementa un epoch y reparte la lista ascendente de chunks de la fase en batches contiguos, uno por worker.
+- El coordinador envía `WorkerCommand::Run(ChunkBatch)` y espera `WorkerEvent::Done`.
+- Los eventos con epoch o fase antigua se descartan (`CoordinatorStatus::Stale`).
+- Un `Done` duplicado no completa la barrera; un `Failed` aborta el epoch.
+- Cada `ChunkBatch` lleva `worker`, `epoch`, `phase` y `chunks`; no lleva datos de vóxeles.
 
-Riesgo principal: el intercambio de halos por mensajes puede dominar el coste. Se medirá desde la Fase 3. Si el coste es inaceptable, las alternativas son reducir el número de workers, agrandar chunks lógicos o aceptar más latencia entre fases.
+El transporte real (`web_sys::Worker`, `postMessage`, transferables y halos de una celda) se conecta en la Fase 6, cuando exista el build web. El estado se prueba en host, sin navegador.
+
+Riesgo principal: el intercambio de halos por mensajes puede dominar el coste. Se medirá al implementar el transporte real. Si es inaceptable, las alternativas son reducir el número de workers, agrandar chunks lógicos o aceptar más latencia entre fases.
 
 ## 7. Runtime
 
@@ -236,7 +242,9 @@ pub trait ChunkScheduler {
 }
 ```
 
-El contrato exige visitar cada chunk exactamente una vez. El closure puede leer datos compartidos y escribir solo en el chunk que recibe. `SingleThreadScheduler` implementa el contrato de forma trivial.
+El contrato exige visitar cada chunk exactamente una vez. El closure puede leer datos compartidos y escribir solo en el chunk que recibe. `SingleThreadScheduler` implementa el contrato de forma trivial y `NativeScheduler` lo paraleliza con hilos de sistema.
+
+`Phase::order(tick, alternate)` decide el orden Rojo/Negro del tick. Alternar en ticks impares evita que una fase gane siempre los conflictos entre celdas vecinas.
 
 ### 7.3 Runtime
 
@@ -256,10 +264,10 @@ Responsabilidades:
 - drenar comandos al inicio del tick,
 - consumir `Pause`/`Resume` sin aplicarlos al mundo,
 - aplicar ediciones aunque la simulación esté en pausa,
-- ejecutar `World::tick` cuando no está en pausa,
+- ejecutar `World::tick` o `World::tick_with` cuando no está en pausa,
 - exponer `last_stats`, `snapshot()` y `dirty_chunks()`.
 
-En pausa, el contador de tick no avanza pero las ediciones sí se aplican y se publican sus estadísticas.
+En pausa, el contador de tick no avanza pero las ediciones sí se aplican y se publican sus estadísticas. `tick_with` recibe el gancho de simulación y es el punto donde la Fase 4 conectará el scheduler y el autómata.
 
 ### 7.4 Comandos
 
@@ -380,6 +388,14 @@ Métricas mínimas por fase:
 - bytes subidos a GPU,
 - draw calls,
 - memoria de arena y buffers GPU.
+
+Primer benchmark del scheduler (`scheduler_bench`, i5-7400 de 4 núcleos, 1024 operaciones sintéticas por chunk):
+
+```text
+ 1 thread:  12534.8 us/tick
+ 2 threads:  9785.0 us/tick   1.28x
+ 4 threads:  6128.9 us/tick   2.05x
+```
 
 El juego podrá bajar frecuencia de simulación, reducir la región activa o ampliar el radio de dirty chunks según el presupuesto.
 

@@ -1,3 +1,14 @@
+//! Disjoint checkerboard phases and the scheduler boundary.
+//!
+//! `ChunkScheduler` is the trait every backend implements: native threads,
+//! the deterministic single-thread oracle and, in a later step, the WASM
+//! coordinator. The contract is narrow on purpose: every chunk id passed in is
+//! visited exactly once and a task may only write data owned by that chunk.
+//!
+//! The native backend lives in [`crate::native`]. It uses scoped system threads
+//! and a single atomic work counter, so no `Mutex`/`RwLock` appears anywhere in
+//! the dispatch path.
+
 use sand3d_core::{CHUNK_COUNT, CHUNK_STRIDE_Y, CHUNK_STRIDE_Z, CHUNKS_PER_AXIS_X};
 
 /// Disjoint simulation phase of the spatial checkerboard.
@@ -33,6 +44,20 @@ impl Phase {
     pub const fn is_red(self) -> bool {
         matches!(self, Self::Red)
     }
+
+    /// Phase order for a tick.
+    ///
+    /// Alternating the order every tick prevents the same phase from always
+    /// winning adjacent-cell conflicts, which would introduce a directional
+    /// bias in the automaton.
+    #[inline]
+    pub const fn order(tick: u64, alternate: bool) -> [Phase; 2] {
+        if alternate && tick & 1 == 1 {
+            [Phase::Black, Phase::Red]
+        } else {
+            [Phase::Red, Phase::Black]
+        }
+    }
 }
 
 /// Scheduler configuration.
@@ -65,10 +90,10 @@ pub trait ChunkScheduler {
         F: Fn(u32) + Sync;
 }
 
-/// Reference implementation used before the threaded backends land.
+/// Reference implementation and determinism oracle.
 ///
-/// It is deliberately simple and deterministic. It is also the oracle used by
-/// differential tests against the native and WASM schedulers.
+/// It visits chunks in ascending order on the calling thread. Differential
+/// tests compare the native backend against it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SingleThreadScheduler;
 
@@ -120,6 +145,14 @@ mod tests {
     fn phase_opposition() {
         assert_eq!(Phase::Red.opposite(), Phase::Black);
         assert_eq!(Phase::Black.opposite(), Phase::Red);
+    }
+
+    #[test]
+    fn phase_order_alternates_on_odd_ticks() {
+        assert_eq!(Phase::order(0, true), [Phase::Red, Phase::Black]);
+        assert_eq!(Phase::order(1, true), [Phase::Black, Phase::Red]);
+        assert_eq!(Phase::order(2, true), [Phase::Red, Phase::Black]);
+        assert_eq!(Phase::order(1, false), [Phase::Red, Phase::Black]);
     }
 
     #[test]

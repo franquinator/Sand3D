@@ -4,19 +4,21 @@ Motor de simulación de arena 3D pensado como **librería integrable en un video
 
 ## Estado actual
 
-**Fase 2 completada: `World` SoA con doble buffer.**
+**Fase 3 completada: scheduler checkerboard y contrato del coordinador WASM.**
 
 - Workspace Rust con crates separados por responsabilidad.
 - Núcleo SoA, configuración de mundo, materiales e indexación con tests.
 - Layout de arena documentado y verificado byte a byte.
 - `World` con doble buffer, swap O(1), comandos de edición y resincronización selectiva de chunks sucios.
 - `VoxelBuffer` SoA y `ChunkMeta` alineado a línea de caché con dirty/active flags y generación.
-- `SandRuntime` con cola de comandos, pausa/reanudación, snapshots y estadísticas de tick.
+- `SandRuntime` con cola de comandos, pausa/reanudación, `tick_with`, snapshots y estadísticas de tick.
+- `NativeScheduler` con hilos de sistema, cursor atómico y sin `Mutex`/`RwLock` en el dispatch.
+- `WasmCoordinator` con batches, epochs y contrato de mensajes para workers aislados (sin `SharedArrayBuffer`).
 - Demo de escritorio que crea un mundo 128³, lo tickea cada frame y mide el coste por tick.
 - Entrypoint WASM compilable para `wasm32-unknown-unknown`.
 - Renderer WGPU independiente de `winit`.
 
-La simulación de arena (autómata, outbox), el scheduler paralelo, el meshing instanciado y los workers WASM todavía no están implementados: pertenecen a las fases 3–5.
+La simulación de arena (autómata, outbox), el meshing instanciado y el transporte real de Web Workers todavía no están implementados: pertenecen a las fases 4–6.
 
 ## Inicio rápido
 
@@ -37,6 +39,9 @@ cargo fmt --all -- --check
 
 # Verificar el target web (sin empaquetar todavía)
 cargo check --workspace --target wasm32-unknown-unknown
+
+# Benchmark de escalado del scheduler nativo
+cargo run --release --example scheduler_bench -p sand3d-runtime
 ```
 
 La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La demo crea la escena de ejemplo, ejecuta un tick por frame y registra la media de tick cada 120 frames. El renderer todavía solo dibuja un color de fondo; el pase instanciado llega en la Fase 5.
@@ -46,7 +51,7 @@ La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el
 | Crate | Responsabilidad |
 | --- | --- |
 | `sand3d-core` | Simulación pura: configuración, materiales, indexación, layout, `VoxelBuffer`, `World` y comandos. Sin ventana, GPU, hilos ni WASM. |
-| `sand3d-runtime` | Orquestación: `SandRuntime`, cola de comandos, pausa, snapshots, fases y schedulers. Es la frontera entre el juego y la simulación. |
+| `sand3d-runtime` | Orquestación: `SandRuntime`, cola de comandos, pausa, snapshots, fases, scheduler nativo y contrato del coordinador WASM. Es la frontera entre el juego y la simulación. |
 | `sand3d-render-wgpu` | Renderer WGPU reutilizable. No posee ventana ni event loop. |
 | `sand3d-app` | Cliente de escritorio de referencia: `winit` + WGPU. |
 | `sand3d-web` | Entrypoint WASM y, en fases posteriores, coordinación de Web Workers. |
@@ -90,17 +95,20 @@ sand3d-render-wgpu      sand3d-app (nativo)
 | --- | --- |
 | 1 | Entorno, workspace, renderer bootstrap y entrypoint nativo. **Completada.** |
 | 2 | `World` SoA, arena de doble buffer, swap y resincronización de chunks. **Completada.** |
-| 3 | Scheduler checkerboard nativo y coordinador WASM con workers aislados. |
+| 3 | Scheduler checkerboard nativo y contrato del coordinador WASM. **Completada.** |
 | 4 | Autómata de arena, outbox determinista y comandos de edición. |
 | 5 | Meshing de caras visibles, instancing WGPU, cámara y demo interactiva. |
-| 6 | Integración en videojuego: regiones, streaming, save/load, replay, API estable y FFI opcional. |
+| 6 | Integración en videojuego: regiones, streaming, save/load, replay, API estable, transporte real de Web Workers y FFI opcional. |
 
-## Limitaciones conocidas de la Fase 2
+## Limitaciones conocidas de la Fase 3
 
-- No hay autómata de arena: `World::tick` no mueve vóxeles todavía; el gancho `tick_with` está listo para la Fase 3/4.
+- No hay autómata de arena: `World::tick` no mueve vóxeles todavía; el gancho `tick_with` está listo para la Fase 4.
+- El scheduler nativo crea hilos por fase; es correcto y sin locks, pero un pool persistente queda como optimización.
+- El coordinador WASM está probado en host; el transporte real `postMessage`/transferables se conecta en la Fase 6.
+- No hay una vista mutable disjunta del `World` para que el scheduler escriba chunks; llega en la Fase 4.
+- No hay halos WASM implementados (solo el contrato de mensajes).
 - El renderer solo ejecuta un clear pass.
 - No hay meshing, buffers de instancias ni cámara.
-- No hay workers nativos ni WASM; el scheduler de referencia es monohilo.
 - El flag `active` no se limpia automáticamente; la Fase 4 debe gestionar la activación.
 - El almacenamiento SoA usa un `Vec` por campo; la consolidación en una arena única está pendiente y no afecta a la API.
 - No hay guardado, carga, replay ni streaming de regiones.

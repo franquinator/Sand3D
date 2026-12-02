@@ -414,3 +414,34 @@ Representar cada buffer frontal/trasero como un `VoxelBuffer` con seis `Vec<u8>`
 - La copia de chunks no puede ser un `memcpy` contiguo porque un chunk no es contiguo en el layout; se copia por filas de 8 vóxeles.
 - La consolidación en una arena única (o en chunks contiguos) queda como optimización posterior sin romper la API.
 - Los offsets de `layout.rs` siguen siendo el contrato canónico de la futura arena.
+
+---
+
+## ADR-019 — Scheduler nativo con scoped threads y cursor atómico
+
+**Fecha:** 2026-12-02  
+**Estado:** Aceptada (primera implementación; pool persistente futuro)
+
+### Contexto
+
+La Fase 3 necesita un backend nativo que ejecute las fases Rojo/Negro en paralelo, sin `Mutex`/`RwLock` y sin introducir `unsafe` antes de tener el autómata. También necesita una barrera de fase fiable y un oráculo monohilo para tests diferenciales.
+
+### Decisión
+
+Implementar `NativeScheduler` con `std::thread::scope`:
+
+- se crean hasta `worker_threads` hilos por llamada de fase;
+- todos comparten un cursor `AtomicUsize`;
+- cada worker toma el siguiente índice con `fetch_add` y ejecuta la tarea si sigue en rango;
+- el `scope` espera la finalización de todos los hilos y actúa como barrera;
+- el número de workers se recorta al número de chunks.
+
+### Consecuencias
+
+- No hay locks, canales ni `Arc` en el dispatch.
+- No se usa `unsafe`: los hilos prestan `task`, `chunks` y el cursor.
+- La corrección no depende de que cada worker reciba un lote fijo.
+- El coste de crear hilos por fase es real. El benchmark sintético lo hace visible; con carga pequeña domina y con carga realista el escalado es ~2× en 4 núcleos.
+- Un pool persistente con hilos park/unpark puede sustituir la implementación interna sin cambiar `ChunkScheduler` ni el contrato de determinismo.
+- Si el perfil muestra que la creación de hilos es el cuello de botella, se abordará como optimización medida, no como rediseño.
+
