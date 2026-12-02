@@ -113,7 +113,7 @@ cargo check --workspace --target wasm32-unknown-unknown ✅
 6. El meshing genera todas las caras visibles por chunk sucio; no hay greedy meshing
    ni compactación por draw indirecto.
 7. No hay frustum culling por chunk ni LOD.
-8. `active` se recalcula tras movimientos; no hay optimización de sueño/vecindarios.
+8. El sueño de chunks es conservador (arena movible + vecinos); puede refinarse con heurísticas más finas.
 9. SoA con un `Vec` por campo; la arena única está pendiente.
 10. `layout.rs` es fijo para 128³.
 11. No hay guardado, carga, replay ni streaming.
@@ -137,7 +137,7 @@ cargo check --workspace --target wasm32-unknown-unknown ✅
 1. Optimizar meshing/upload con buffers por chunk o draw indirecto si el perfil lo exige.
 2. Añadir frustum culling por chunk.
 3. Conectar el transporte real de Web Workers.
-4. Añadir sleep/activación por vecindario.
+4. Refinar sleep/activación por vecindario con métricas y casos borde.
 5. Añadir save/load versionado y replay.
 6. Optimizar el scheduler nativo con pool persistente si el perfil lo requiere.
 7. Preparar integración de juego: API estable, regiones y streaming.

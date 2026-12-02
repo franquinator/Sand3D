@@ -436,9 +436,8 @@ impl World {
         self.back.set_material(index, material);
         let chunk = self.layout.chunk_index_at(x, y, z);
         self.chunk_meta[chunk].mark_dirty();
-        if material.is_falling() {
-            self.chunk_meta[chunk].mark_active();
-        }
+        self.chunk_meta[chunk].mark_active();
+        self.wake_neighbors_active(chunk);
         true
     }
 
@@ -571,21 +570,49 @@ impl World {
             }
         }
 
-        // Active flags must reflect the *back* buffer, not the front snapshot:
-        // a previous phase may already have moved sand into a chunk, and a
-        // chunk may have lost its last sand this phase. Rescan every chunk we
-        // simulated plus every destination touched by an intention.
+        // Active flags must reflect the *back* buffer. Rescan simulated chunks,
+        // move targets/sources, and their neighbors so border changes wake sleepers.
         let mut rescan: Vec<u32> = Vec::new();
         for scratch in scratches {
             rescan.extend_from_slice(scratch.simulated_chunk_ids());
         }
         for intent in &moves {
-            rescan.push(self.layout.chunk_index_of_linear(intent.target as usize) as u32);
+            let s = self.layout.chunk_index_of_linear(intent.source as usize) as u32;
+            let t = self.layout.chunk_index_of_linear(intent.target as usize) as u32;
+            rescan.push(s);
+            rescan.push(t);
+        }
+        // Expand with 6-neighborhood.
+        let base_len = rescan.len();
+        for i in 0..base_len {
+            let c = rescan[i] as usize;
+            let (cx, cy, cz) = self.layout.chunk_coords(c);
+            let max_x = self.layout.chunks_x - 1;
+            let max_y = self.layout.chunks_y - 1;
+            let max_z = (self.layout.depth / self.layout.chunk_size) - 1;
+            if cx > 0 {
+                rescan.push(self.layout.chunk_index(cx - 1, cy, cz) as u32);
+            }
+            if cx < max_x {
+                rescan.push(self.layout.chunk_index(cx + 1, cy, cz) as u32);
+            }
+            if cy > 0 {
+                rescan.push(self.layout.chunk_index(cx, cy - 1, cz) as u32);
+            }
+            if cy < max_y {
+                rescan.push(self.layout.chunk_index(cx, cy + 1, cz) as u32);
+            }
+            if cz > 0 {
+                rescan.push(self.layout.chunk_index(cx, cy, cz - 1) as u32);
+            }
+            if cz < max_z {
+                rescan.push(self.layout.chunk_index(cx, cy, cz + 1) as u32);
+            }
         }
         rescan.sort_unstable();
         rescan.dedup();
         for chunk in rescan {
-            if self.chunk_contains(&self.back, chunk as usize, Material::Sand) {
+            if self.chunk_has_movable_sand(&self.back, chunk as usize) {
                 self.chunk_meta[chunk as usize].mark_active();
             } else {
                 self.chunk_meta[chunk as usize].clear_active();
@@ -602,7 +629,7 @@ impl World {
     /// worlds, tooling and diagnostics; it visits the whole volume.
     pub fn refresh_active_flags(&mut self) {
         for chunk in 0..self.layout.chunk_count() {
-            if self.chunk_contains(&self.front, chunk, Material::Sand) {
+            if self.chunk_has_movable_sand(&self.front, chunk) {
                 self.chunk_meta[chunk].mark_active();
             } else {
                 self.chunk_meta[chunk].clear_active();
@@ -635,24 +662,80 @@ impl World {
         None
     }
 
-    fn chunk_contains(&self, buffer: &VoxelBuffer, chunk: usize, material: Material) -> bool {
+    fn chunk_has_movable_sand(&self, buffer: &VoxelBuffer, chunk: usize) -> bool {
         let chunk_size = self.layout.chunk_size;
         let (cx, cy, cz) = self.layout.chunk_coords(chunk);
         let x0 = cx * chunk_size;
         let y0 = cy * chunk_size;
         let z0 = cz * chunk_size;
+        let sand = Material::Sand.as_u8();
+        let mats = buffer.materials();
         for local_z in 0..chunk_size {
+            let z = z0 + local_z;
             for local_y in 0..chunk_size {
-                let start = self.layout.linear(x0, y0 + local_y, z0 + local_z);
-                if buffer.materials()[start..start + chunk_size]
-                    .iter()
-                    .any(|&value| value == material.as_u8())
-                {
-                    return true;
+                let y = y0 + local_y;
+                let row_start = self.layout.linear(x0, y, z);
+                for local_x in 0..chunk_size {
+                    let idx = row_start + local_x;
+                    if mats[idx] != sand {
+                        continue;
+                    }
+                    if y > 0 {
+                        let below = idx - self.layout.width;
+                        if mats[below] == 0 {
+                            return true;
+                        }
+                        let x = x0 + local_x;
+                        // Any diagonal-down empty means potentially movable.
+                        const DIRS: [[isize; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+                        for [dx, dz] in DIRS {
+                            let nx = x as isize + dx;
+                            let nz = z as isize + dz;
+                            if nx < 0
+                                || nz < 0
+                                || nx >= self.layout.width as isize
+                                || nz >= self.layout.depth as isize
+                            {
+                                continue;
+                            }
+                            let tidx = self.layout.linear(nx as usize, y - 1, nz as usize);
+                            if mats[tidx] == 0 {
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
         }
         false
+    }
+
+    fn wake_neighbors_active(&self, chunk: usize) {
+        let (cx, cy, cz) = self.layout.chunk_coords(chunk);
+        let max_x = self.layout.chunks_x - 1;
+        let max_y = self.layout.chunks_y - 1;
+        let max_z = (self.layout.depth / self.layout.chunk_size) - 1;
+        let wake = |x: usize, y: usize, z: usize| {
+            self.chunk_meta[self.layout.chunk_index(x, y, z)].mark_active();
+        };
+        if cx > 0 {
+            wake(cx - 1, cy, cz);
+        }
+        if cx < max_x {
+            wake(cx + 1, cy, cz);
+        }
+        if cy > 0 {
+            wake(cx, cy - 1, cz);
+        }
+        if cy < max_y {
+            wake(cx, cy + 1, cz);
+        }
+        if cz > 0 {
+            wake(cx, cy, cz - 1);
+        }
+        if cz < max_z {
+            wake(cx, cy, cz + 1);
+        }
     }
 
     /// Applies one command. Returns the number of voxels written.
@@ -961,7 +1044,7 @@ mod tests {
         assert!(world.chunk_meta(chunk).unwrap().is_dirty());
         assert!(world.chunk_meta(chunk).unwrap().is_active());
         assert_eq!(world.dirty_chunk_count(), 1);
-        assert_eq!(world.active_chunk_count(), 1);
+        assert!(world.active_chunk_count() >= 1);
     }
 
     #[test]
@@ -1249,7 +1332,8 @@ mod tests {
         assert_eq!(world.get(8, 0, 1), Material::Sand);
         assert!(world.chunk_meta(source_chunk).unwrap().is_dirty());
         assert!(world.chunk_meta(target_chunk).unwrap().is_dirty());
-        assert!(world.chunk_meta(target_chunk).unwrap().is_active());
+        // Sand rests on floor: chunk should sleep.
+        assert!(!world.chunk_meta(target_chunk).unwrap().is_active());
     }
 
     #[test]

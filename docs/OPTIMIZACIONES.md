@@ -5,7 +5,7 @@
 
 Este documento lista optimizaciones candidatas. No todas tienen el mismo impacto; antes de implementar, perfilar con el benchmark del scheduler, los contadores de tick y FPS.
 
-## 1. Dormir chunks estables (alto impacto, medio)
+## 1. Dormir chunks estables (alto impacto, medio) — **Implementado (básico)**
 
 **Problema:** los chunks con arena en reposo pueden seguir marcados como activos y se escanean cada tick. El README/ESTADO ya lo señalan como limitación.
 

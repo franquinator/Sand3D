@@ -112,7 +112,7 @@ sand3d-render-wgpu      sand3d-app (nativo)
 - No hay frustum culling por chunk ni draw indirecto.
 - El outbox implementado usa un `ChunkScratch` por worker con `Vec<MoveIntent>`, no el layout fijo reservado en `layout.rs`.
 - Cada fase fusiona y ordena las intenciones en el hilo principal; es determinista pero asigna por tick.
-- Los chunks con arena en reposo siguen marcados como activos y se escanean en cada tick.
+- El sleep de chunks es conservador; se puede refinar para dormir más casos estables.
 - El runtime WASM usa el scheduler monohilo determinista hasta que se conecte el transporte real de Web Workers en la Fase 6.
 - El scheduler nativo crea hilos por fase; un pool persistente queda como optimización.
 - No hay halos WASM implementados (solo el contrato de mensajes y el outbox lógico).
