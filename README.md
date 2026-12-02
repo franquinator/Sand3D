@@ -92,6 +92,7 @@ sand3d-render-wgpu      sand3d-app (nativo)
 - [Plan maestro](docs/PLAN_MAESTRO.md): fases, alcance, criterios de aceptación y riesgos.
 - [Arquitectura](docs/ARQUITECTURA.md): memoria, chunks, concurrencia, renderer, WASM e integración con el juego.
 - [Decisiones](docs/DECISIONES.md): registro de decisiones de arquitectura (ADR).
+- [Optimizaciones](docs/OPTIMIZACIONES.md): optimizaciones posibles y cómo implementarlas.
 - [Estado](docs/ESTADO.md): qué existe hoy, qué se verificó y qué falta.
 
 ## Roadmap resumido
