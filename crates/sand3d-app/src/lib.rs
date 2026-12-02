@@ -44,6 +44,9 @@ mod native {
         move_right: bool,
         move_up: bool,
         move_down: bool,
+        fps_frames: u32,
+        fps_last: Option<Instant>,
+        fps: f32,
     }
 
     impl Sand3dApp {
@@ -98,6 +101,7 @@ mod native {
             self.renderer = Some(renderer);
             self.instance = Some(instance);
             self.runtime = Some(runtime);
+            self.fps_last = Some(Instant::now());
             Ok(())
         }
 
@@ -330,6 +334,25 @@ mod native {
                         if let Err(err) = renderer.render_world(world, &camera) {
                             log::error!("Frame failed: {err}");
                         }
+                    }
+
+                    self.fps_frames += 1;
+                    let fps_now = Instant::now();
+                    if let Some(last) = self.fps_last {
+                        let elapsed = fps_now.duration_since(last);
+                        if elapsed >= Duration::from_secs(1) {
+                            self.fps = self.fps_frames as f32 / elapsed.as_secs_f32();
+                            self.fps_frames = 0;
+                            self.fps_last = Some(fps_now);
+                            if let Some(window) = &self.window {
+                                window.set_title(&format!(
+                                    "Sand3D - {:.0} FPS - tick {}",
+                                    self.fps, self.tick_count
+                                ));
+                            }
+                        }
+                    } else {
+                        self.fps_last = Some(fps_now);
                     }
                 }
                 _ => {}
