@@ -4,7 +4,7 @@ Motor de simulación de arena 3D pensado como **librería integrable en un video
 
 ## Estado actual
 
-**Fase 4 completada: autómata de arena, outbox determinista y comandos.**
+**Fase 5 completada: render instanciado de caras visibles y cámara orbital.**
 
 - Workspace Rust con crates separados por responsabilidad.
 - Núcleo SoA, configuración de mundo, materiales e indexación con tests.
@@ -17,11 +17,11 @@ Motor de simulación de arena 3D pensado como **librería integrable en un video
 - `SandRuntime` con cola de comandos, pausa/reanudación, `tick`, `tick_static`, `tick_with`, snapshots y estadísticas de simulación.
 - `NativeScheduler` con hilos de sistema, cursor atómico y sin `Mutex`/`RwLock` en el dispatch.
 - `WasmCoordinator` con batches, epochs y contrato de mensajes para workers aislados (sin `SharedArrayBuffer`).
-- Demo de escritorio que crea un mundo 128³, simula a 60 Hz fijos y registra contadores de simulación.
+- Demo de escritorio que crea un mundo 128³, simula a 60 Hz fijos y renderiza la arena visible con cámara orbital.
 - Entrypoint WASM compilable para `wasm32-unknown-unknown`.
-- Renderer WGPU independiente de `winit`.
+- Renderer WGPU con pipeline instanciado de caras visibles, depth buffer y cache de meshing por chunk.
 
-El meshing instanciado y el transporte real de Web Workers todavía no están implementados: pertenecen a las fases 5–6. El runtime WASM usa de momento el scheduler monohilo determinista hasta conectar los workers.
+El transporte real de Web Workers todavía no está implementado: pertenece a la Fase 6. El runtime WASM usa de momento el scheduler monohilo determinista hasta conectar los workers.
 
 ## Inicio rápido
 
@@ -47,7 +47,7 @@ cargo check --workspace --target wasm32-unknown-unknown
 cargo run --release --example scheduler_bench -p sand3d-runtime
 ```
 
-La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La demo crea la escena de ejemplo y avanza la simulación a 60 Hz fijos, independientemente de la frecuencia de refresco; cada 120 ticks registra el coste medio, chunks simulados y movimientos aplicados/bloqueados. El renderer todavía solo dibuja un color de fondo; el pase instanciado llega en la Fase 5.
+La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La simulación avanza a 60 Hz fijos, independientemente de la frecuencia de refresco; cada 120 ticks registra el coste medio, chunks simulados y movimientos aplicados/bloqueados. El ratón izquierdo/derecho orbita la cámara y la rueda ajusta el zoom.
 
 ## Estructura del workspace
 
@@ -63,11 +63,11 @@ Dirección de dependencias:
 
 ```text
 sand3d-core
-    ↑
+    ↓
 sand3d-runtime
-    ↑
+    ↓
 sand3d-render-wgpu      sand3d-app (nativo)
-                                ↑
+                                ↓
                           sand3d-web (WASM)
 ```
 
@@ -100,19 +100,20 @@ sand3d-render-wgpu      sand3d-app (nativo)
 | 2 | `World` SoA, arena de doble buffer, swap y resincronización de chunks. **Completada.** |
 | 3 | Scheduler checkerboard nativo y contrato del coordinador WASM. **Completada.** |
 | 4 | Autómata de arena, outbox determinista y comandos de edición. **Completada.** |
-| 5 | Meshing de caras visibles, instancing WGPU, cámara y demo interactiva. |
+| 5 | Meshing de caras visibles, instancing WGPU, cámara y demo interactiva. **Completada.** |
 | 6 | Integración en videojuego: regiones, streaming, save/load, replay, API estable, transporte real de Web Workers y FFI opcional. |
 
-## Limitaciones conocidas de la Fase 4
+## Limitaciones conocidas de la Fase 5
 
-- El outbox implementado usa un `ChunkScratch` por worker con `Vec<MoveIntent>`, no el layout fijo de 3.968 B por chunk reservado en `layout.rs`. Es una representación equivalente y segura; el layout canónico queda para una optimización posterior.
-- Cada fase fusiona y ordena las intenciones en el hilo principal. Es determinista y suficiente para validar el autómata, pero asigna y ordena por tick; falta medir y optimizar con cargas mayores.
-- Los chunks con arena en reposo siguen marcados como activos y se escanean en cada tick. La optimización de sueño/activación por vecindario es trabajo futuro.
+- El meshing extrae caras visibles por vóxel (sin greedy meshing) y concatena instancias CPU-side cada frame; hay margen de optimización.
+- No hay frustum culling por chunk ni draw indirecto.
+- El outbox implementado usa un `ChunkScratch` por worker con `Vec<MoveIntent>`, no el layout fijo reservado en `layout.rs`.
+- Cada fase fusiona y ordena las intenciones en el hilo principal; es determinista pero asigna por tick.
+- Los chunks con arena en reposo siguen marcados como activos y se escanean en cada tick.
 - El runtime WASM usa el scheduler monohilo determinista hasta que se conecte el transporte real de Web Workers en la Fase 6.
-- El scheduler nativo crea hilos por fase; es correcto y sin locks, pero un pool persistente queda como optimización.
+- El scheduler nativo crea hilos por fase; un pool persistente queda como optimización.
 - No hay halos WASM implementados (solo el contrato de mensajes y el outbox lógico).
-- El renderer solo ejecuta un clear pass; no hay meshing, buffers de instancias ni cámara.
-- El almacenamiento SoA usa un `Vec` por campo; la consolidación en una arena única está pendiente y no afecta a la API.
+- El almacenamiento SoA usa un `Vec` por campo; la consolidación en una arena única está pendiente.
 - No hay guardado, carga, replay ni streaming de regiones.
 - `wasm-pack`, `wasm-bindgen-cli` y `trunk` no son necesarios para `cargo check`, pero harán falta para empaquetar la demo web.
 

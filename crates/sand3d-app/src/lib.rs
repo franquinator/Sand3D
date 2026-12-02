@@ -10,20 +10,17 @@ mod native {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use sand3d_core::{Material, WorldConfig};
-    use sand3d_render_wgpu::{Renderer, create_instance, request_adapter, request_device};
+    use sand3d_core::{Material, WorldCommand, WorldConfig};
+    use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
     use sand3d_runtime::SandRuntime;
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
-    use winit::event::{ElementState, WindowEvent};
+    use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
     use winit::keyboard::{KeyCode, PhysicalKey};
     use winit::window::{Window, WindowId};
 
     /// Windowed Sand3D demo.
-    ///
-    /// Fields are ordered so the renderer (and therefore the surface and the
-    /// GPU objects) is dropped before the WGPU instance that created it.
     #[derive(Default)]
     pub struct Sand3dApp {
         window: Option<Arc<Window>>,
@@ -35,6 +32,18 @@ mod native {
         tick_samples: u32,
         last_frame: Option<Instant>,
         simulation_accumulator: Duration,
+        camera_yaw: f32,
+        camera_pitch: f32,
+        camera_distance: f32,
+        camera_target: glam::Vec3,
+        orbiting: bool,
+        last_cursor: Option<(f64, f64)>,
+        move_fwd: bool,
+        move_back: bool,
+        move_left: bool,
+        move_right: bool,
+        move_up: bool,
+        move_down: bool,
     }
 
     impl Sand3dApp {
@@ -66,10 +75,6 @@ mod native {
             let renderer =
                 Renderer::new(surface, &adapter, device, queue, size.width, size.height)?;
 
-            // Phase 4: build the real world headlessly and advance it at a
-            // fixed 60 Hz while the renderer keeps drawing. The instanced voxel
-            // pass lands in Phase 5; the fixed step already keeps the sand
-            // speed independent of monitor refresh rate.
             let runtime = SandRuntime::with_demo_scene(world)?;
             let world_ref = runtime.world();
             log::info!(
@@ -83,11 +88,58 @@ mod native {
                 world_ref.buffer_bytes() / (1024 * 1024),
             );
 
+            let center = world.size[0] as f32 * 0.5;
+            self.camera_yaw = 0.8;
+            self.camera_pitch = 0.55;
+            self.camera_distance = world.size[0] as f32 * 1.8;
+            self.camera_target = glam::Vec3::splat(center);
+
             self.window = Some(window);
             self.renderer = Some(renderer);
             self.instance = Some(instance);
             self.runtime = Some(runtime);
             Ok(())
+        }
+
+        fn update_camera(&mut self, dt: f32) {
+            let speed = self.camera_distance * 0.6 * dt;
+            let view_fwd = -glam::Vec3::new(self.camera_yaw.cos(), 0.0, self.camera_yaw.sin())
+                .normalize_or_zero();
+            let right = glam::Vec3::new(-view_fwd.z, 0.0, view_fwd.x);
+            let mut delta = glam::Vec3::ZERO;
+            if self.move_fwd {
+                delta += view_fwd;
+            }
+            if self.move_back {
+                delta -= view_fwd;
+            }
+            if self.move_right {
+                delta += right;
+            }
+            if self.move_left {
+                delta -= right;
+            }
+            if self.move_up {
+                delta += glam::Vec3::Y;
+            }
+            if self.move_down {
+                delta -= glam::Vec3::Y;
+            }
+            if delta.length_squared() > 0.0 {
+                self.camera_target += delta.normalize() * speed;
+            }
+        }
+
+        fn camera(&self) -> Camera {
+            let pitch = self.camera_pitch.clamp(-1.45, 1.45);
+            let cos_pitch = pitch.cos();
+            let offset = glam::Vec3::new(
+                self.camera_yaw.cos() * cos_pitch,
+                pitch.sin(),
+                self.camera_yaw.sin() * cos_pitch,
+            ) * self.camera_distance;
+            let eye = self.camera_target + offset;
+            Camera::look_at(eye, self.camera_target, glam::Vec3::Y, 55f32.to_radians())
         }
     }
 
@@ -127,23 +179,121 @@ mod native {
                     }
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
-                    if event.state == ElementState::Pressed
-                        && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                    {
-                        event_loop.exit();
+                    let pressed = event.state == ElementState::Pressed;
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) if pressed => event_loop.exit(),
+                        PhysicalKey::Code(KeyCode::Space) if pressed => {
+                            if let Some(runtime) = &mut self.runtime {
+                                let size = runtime.world().config().size;
+                                runtime.push(WorldCommand::Brush {
+                                    center: [
+                                        (size[0] / 2) as i32,
+                                        (size[1] as i32 - 8).max(1),
+                                        (size[2] / 2) as i32,
+                                    ],
+                                    radius: 3,
+                                    material: Material::Sand,
+                                });
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyB) if pressed => {
+                            if let Some(runtime) = &mut self.runtime {
+                                let size = runtime.world().config().size;
+                                runtime.push(WorldCommand::Brush {
+                                    center: [
+                                        (size[0] / 2) as i32,
+                                        (size[1] / 2) as i32,
+                                        (size[2] / 2) as i32,
+                                    ],
+                                    radius: 4,
+                                    material: Material::Sand,
+                                });
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyC) if pressed => {
+                            if let Some(runtime) = &mut self.runtime {
+                                runtime.push(WorldCommand::Clear);
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyW) => self.move_fwd = pressed,
+                        PhysicalKey::Code(KeyCode::KeyS) => self.move_back = pressed,
+                        PhysicalKey::Code(KeyCode::KeyA) => self.move_left = pressed,
+                        PhysicalKey::Code(KeyCode::KeyD) => self.move_right = pressed,
+                        PhysicalKey::Code(KeyCode::KeyE) => self.move_up = pressed,
+                        PhysicalKey::Code(KeyCode::KeyQ) => self.move_down = pressed,
+                        _ => {}
                     }
                 }
+                WindowEvent::MouseInput { state, button, .. } => {
+                    if button == MouseButton::Right {
+                        self.orbiting = state == ElementState::Pressed;
+                        if !self.orbiting {
+                            self.last_cursor = None;
+                        }
+                    }
+                    if button == MouseButton::Left && state == ElementState::Pressed {
+                        let pitch = self.camera_pitch.clamp(-1.45, 1.45);
+                        let cos_pitch = pitch.cos();
+                        let offset = glam::Vec3::new(
+                            self.camera_yaw.cos() * cos_pitch,
+                            pitch.sin(),
+                            self.camera_yaw.sin() * cos_pitch,
+                        ) * self.camera_distance;
+                        let eye = self.camera_target + offset;
+                        let forward = (self.camera_target - eye).normalize_or_zero();
+                        if let Some(runtime) = &mut self.runtime {
+                            let size = runtime.world().config().size;
+                            let spawn =
+                                ray_world_spawn(eye, forward, size).unwrap_or(glam::Vec3::new(
+                                    size[0] as f32 * 0.5,
+                                    size[1] as f32 * 0.75,
+                                    size[2] as f32 * 0.5,
+                                ));
+                            runtime.push(WorldCommand::Brush {
+                                center: [
+                                    spawn.x.round() as i32,
+                                    spawn.y.round() as i32,
+                                    spawn.z.round() as i32,
+                                ],
+                                radius: 3,
+                                material: Material::Sand,
+                            });
+                        }
+                    }
+                }
+                WindowEvent::CursorMoved { position, .. } => {
+                    if self.orbiting {
+                        if let Some((lx, ly)) = self.last_cursor {
+                            let dx = (position.x - lx) as f32;
+                            let dy = (position.y - ly) as f32;
+                            self.camera_yaw -= dx * 0.005;
+                            self.camera_pitch = (self.camera_pitch + dy * 0.005).clamp(-1.45, 1.45);
+                        }
+                        self.last_cursor = Some((position.x, position.y));
+                    } else {
+                        self.last_cursor = Some((position.x, position.y));
+                    }
+                }
+                WindowEvent::MouseWheel { delta, .. } => {
+                    let scroll = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 120.0,
+                    };
+                    self.camera_distance =
+                        (self.camera_distance * (1.0 - scroll * 0.1)).clamp(32.0, 600.0);
+                }
                 WindowEvent::RedrawRequested => {
+                    let now = Instant::now();
+                    let elapsed = self
+                        .last_frame
+                        .map_or(Duration::ZERO, |last| now.duration_since(last));
+                    self.last_frame = Some(now);
+                    let capped = elapsed.min(Duration::from_millis(250));
+                    self.update_camera(capped.as_secs_f32());
+                    self.simulation_accumulator += capped;
+
                     if let Some(runtime) = &mut self.runtime {
                         const STEP: Duration = Duration::from_micros(16_667);
-                        const MAX_CATCH_UP: Duration = Duration::from_millis(250);
-
-                        let now = Instant::now();
-                        let elapsed = self
-                            .last_frame
-                            .map_or(Duration::ZERO, |last| now.duration_since(last));
-                        self.last_frame = Some(now);
-                        self.simulation_accumulator += elapsed.min(MAX_CATCH_UP);
 
                         while self.simulation_accumulator >= STEP {
                             self.simulation_accumulator -= STEP;
@@ -174,8 +324,10 @@ mod native {
                         }
                     }
 
-                    if let Some(renderer) = &mut self.renderer {
-                        if let Err(err) = renderer.render() {
+                    let camera = self.camera();
+                    if let (Some(renderer), Some(runtime)) = (&mut self.renderer, &self.runtime) {
+                        let world = runtime.world();
+                        if let Err(err) = renderer.render_world(world, &camera) {
                             log::error!("Frame failed: {err}");
                         }
                     }
@@ -185,14 +337,58 @@ mod native {
         }
 
         fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-            // Render continuously; RedrawRequested advances the simulation on a
-            // fixed 60 Hz accumulator so sand speed does not depend on display
-            // refresh rate. Frame pacing and presentation policy belong to the
-            // final game renderer.
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
         }
+    }
+
+    fn ray_world_spawn(eye: glam::Vec3, dir: glam::Vec3, size: [u32; 3]) -> Option<glam::Vec3> {
+        let min = glam::Vec3::ZERO;
+        let max = glam::Vec3::new(size[0] as f32, size[1] as f32, size[2] as f32);
+        let mut tmin = 0.0f32;
+        let mut tmax = f32::INFINITY;
+
+        for axis in 0..3 {
+            let origin = eye[axis];
+            let direction = dir[axis];
+            let min_a = min[axis];
+            let max_a = max[axis];
+            if direction.abs() < 1e-6 {
+                if origin < min_a || origin > max_a {
+                    return None;
+                }
+            } else {
+                let inv_d = 1.0 / direction;
+                let mut t1 = (min_a - origin) * inv_d;
+                let mut t2 = (max_a - origin) * inv_d;
+                if t1 > t2 {
+                    std::mem::swap(&mut t1, &mut t2);
+                }
+                tmin = tmin.max(t1);
+                tmax = tmax.min(t2);
+                if tmin > tmax {
+                    return None;
+                }
+            }
+        }
+
+        let inside = eye.x >= min.x
+            && eye.x <= max.x
+            && eye.y >= min.y
+            && eye.y <= max.y
+            && eye.z >= min.z
+            && eye.z <= max.z;
+        let t = if inside { 8.0 } else { tmin + 4.0 };
+        if t < 0.0 || t > tmax {
+            return None;
+        }
+        let p = eye + dir * t;
+        Some(glam::Vec3::new(
+            p.x.clamp(1.0, max.x - 2.0),
+            p.y.clamp(1.0, max.y - 2.0),
+            p.z.clamp(1.0, max.z - 2.0),
+        ))
     }
 
     /// Runs the native demo until the user closes the window or presses Escape.

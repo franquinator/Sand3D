@@ -584,6 +584,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+
+[[package]]
 name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1612,6 +1618,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "env_logger",
+ "glam",
  "log",
  "pollster",
  "sand3d-core",
@@ -1630,6 +1637,9 @@ version = "0.1.0"
 name = "sand3d-render-wgpu"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "glam",
+ "sand3d-core",
  "wgpu",
 ]
 

@@ -487,3 +487,18 @@ cada worker conserva su lista de forma independiente.
 - El coordinador WASM futuro podrá mapear un batch a un scratch por worker sin
   cambiar el contrato lógico.
 
+## ADR-021 — Render instanciado de caras visibles
+
+**Fecha:** 2026-12-02
+**Estado:** Aceptada
+
+### Contexto
+La Fase 5 necesita visualizar el volumen 128³ sin subir el buffer completo a GPU ni usar raymarching complejo. Se requiere integración con el runtime y con la demo.
+
+### Decisión
+Usar instancing WGPU de caras visibles: extraer caras expuestas por vecino vacío, cachear mallas por chunk según generación, subir un buffer de instancias (GPUFace) y dibujar con un pipeline WGPU. Cámara orbital en la demo.
+
+### Consecuencias
+- Solo se dibujan caras visibles; el coste de meshing se limita a chunks sucios (por generación).
+- Upload puede optimizarse más adelante con buffers por chunk o draw indirecto.
+- El renderer depende de sand3d-core para acceder al World en ender_world.

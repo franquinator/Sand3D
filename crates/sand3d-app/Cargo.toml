@@ -21,6 +21,7 @@ sand3d-render-wgpu = { path = "../sand3d-render-wgpu" }
 sand3d-runtime = { path = "../sand3d-runtime" }
 bytemuck.workspace = true
 env_logger.workspace = true
+glam = "0.34.3"
 log.workspace = true
 pollster.workspace = true
 wgpu.workspace = true

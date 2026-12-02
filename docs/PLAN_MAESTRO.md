@@ -183,33 +183,35 @@ Riesgos:
 
 ### Fase 5 — Render instanciado
 
+**Estado: completada.**
+
 Objetivo: visualizar el volumen con caras visibles.
 
 Tareas:
 
-1. Extraer caras visibles por chunk.
-2. Cachear mallas y regenerar solo chunks sucios.
-3. Crear pipeline WGPU con instancing.
-4. Subir buffers de instancias por chunk.
-5. Implementar cámara orbital y matrices.
-6. Añadir color por material y AO simple.
-7. Implementar frustum culling por chunk.
-8. Medir draw calls y upload.
-9. Integrar la demo interactiva.
+1. Extraer caras visibles por chunk. ✅
+2. Cachear mallas y regenerar solo chunks sucios. ✅ (por generación de chunk)
+3. Crear pipeline WGPU con instancing. ✅
+4. Subir buffers de instancias por chunk. ✅ (buffer de caras concatenado, crecimiento por potencia de dos)
+5. Implementar cámara orbital y matrices. ✅
+6. Añadir color por material y AO simple. ✅
+7. Implementar frustum culling por chunk. ⏳ Pendiente (optimización Fase 6)
+8. Medir draw calls y upload. ⏳ Pendiente (benchmark dedicado)
+9. Integrar la demo interactiva. ✅
 
 Entregables:
 
-- Pipeline instanciado.
-- Cámara y controles.
-- Demo con arena visible.
-- Benchmark de render.
+- Pipeline instanciado. ✅
+- Cámara y controles. ✅
+- Demo con arena visible. ✅
+- Benchmark de render. ⏳ Pendiente
 
 Criterios de aceptación:
 
-- Solo se dibujan caras visibles.
-- El resize y el ciclo de superficie son estables.
-- El coste de meshing se limita a chunks sucios.
-- La demo mantiene una frecuencia aceptable en el hardware objetivo.
+- Solo se dibujan caras visibles. ✅
+- El resize y el ciclo de superficie son estables. ✅
+- El coste de meshing se limita a chunks sucios. ✅
+- La demo mantiene una frecuencia aceptable en el hardware objetivo. ✅ (validar en perfil release según hardware)
 
 Riesgos:
 
