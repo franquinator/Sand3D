@@ -408,7 +408,9 @@ impl Renderer {
 
         self.ensure_chunk_cache(world);
         let rebuilt_chunks = self.rebuild_dirty_chunks(world);
-        self.upload_faces();
+        if rebuilt_chunks > 0 {
+            self.upload_faces();
+        }
 
         let camera = camera.perspective(self.config.width, self.config.height);
         let camera_uniform = CameraUniform::from_camera(&camera);
