@@ -1,6 +1,6 @@
 # Arquitectura de Sand3D
 
-Este documento describe la arquitectura vigente del motor. Distingue explícitamente entre lo **implementado en la Fase 1** y lo **planificado para fases posteriores**, para que la documentación no confunda intención con código existente.
+Este documento describe la arquitectura vigente del motor. Distingue explícitamente entre lo **implementado en la Fase 2** y lo **planificado para fases posteriores**, para que la documentación no confunda intención con código existente.
 
 ## 1. Principios
 
@@ -17,13 +17,14 @@ Este documento describe la arquitectura vigente del motor. Distingue explícitam
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ sand3d-core                                                  │
-│ config · material · index · layout                           │
+│ config · material · index · layout · voxel · chunk · world    │
 │ Sin GPU, sin ventana, sin hilos, sin WASM.                   │
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │ sand3d-runtime                                               │
-│ Phase · ChunkScheduler · CommandQueue · FrameSnapshot        │
+│ SandRuntime · Phase · ChunkScheduler · CommandQueue           │
+│ FrameSnapshot                                                 │
 │ Única frontera de mutación para el juego.                    │
 └───────────────┬──────────────────────────────┬───────────────┘
                 │                              │
@@ -95,7 +96,9 @@ Cada buffer frontal/trasero contiene seis arrays de `WORLD_VOLUME` bytes:
 
 `BufferLayout` calcula estos offsets a partir de una base y `FRONT_LAYOUT`/`BACK_LAYOUT` fijan los valores canónicos. Los tests verifican los números exactos.
 
-> **Limitación consciente:** los offsets actuales están calculados para el mundo 128³. Cuando llegue el streaming de regiones, el layout deberá ser dinámico o parametrizado por `WorldConfig`. La API pública no debe filtrar estas constantes como si fueran universales.
+> **Representación implementada (Fase 2):** `VoxelBuffer` materializa cada uno de los seis campos como un `Vec<u8>` independiente. Es un equivalente seguro y con la misma indexación que la arena única, pero no comparte una sola asignación. La API pública no expone el allocator, así que la consolidación en una arena contigua única puede hacerse más adelante sin romper a los consumidores (ADR-018). Los offsets de la tabla siguen siendo el objetivo canónico de esa arena.
+
+> **Limitación consciente:** los offsets actuales están calculados para el mundo 128³. `World` usa un `WorldLayout` derivado de `WorldConfig`, pero las constantes canónicas de `layout.rs` siguen siendo del mundo por defecto. Cuando llegue el streaming de regiones, el layout deberá ser dinámico o parametrizado por completo.
 
 ### 3.4 Materiales
 
@@ -125,25 +128,34 @@ Propiedad clave: dos chunks de la misma fase no comparten caras. Por tanto, un c
 
 ### 4.2 Tick
 
-1. El runtime drena los comandos pendientes al inicio del tick.
-2. Se procesa la fase Roja: cada chunk Rojo lee `front` y escribe en `back`.
-3. Barrera de fase.
-4. Se procesa la fase Negra.
-5. Se drenan los outboxes y se aplican las intenciones de movimiento entre chunks.
-6. Se hace `std::mem::swap(&mut front, &mut back)`.
-7. Se resincronizan los chunks modificados y se publica el snapshot.
+El invariante del doble buffer es:
 
-El doble buffer evita que una partícula lea un estado a medio escribir. El swap es de punteros/estructuras, no una copia de 12 MiB.
+> Al inicio de cada tick, `back` refleja `front` para todos los chunks.
+
+Un tick implementado en `World::tick_with`:
+
+1. Se resincronizan los chunks marcados sucios por el tick anterior (`front` → `back`) y se limpian sus flags.
+2. Se aplican los comandos pendientes. Las ediciones se escriben en ambos buffers, de modo que el invariante se conserva aunque el chunk no se simule.
+3. Se ejecuta el gancho de simulación. La simulación lee `front`, escribe solo en `back` y marca sucio cada chunk que toca.
+4. Se hace `std::mem::swap(&mut front, &mut back)`. El swap mueve los handles de los `Vec`, no los 12 MiB de payload.
+5. Se publican las estadísticas del tick y se incrementa el contador.
+
+Tras el swap, el nuevo `front` contiene el tick completado y el conjunto sucio identifica exactamente los chunks que el renderer debe remeshear. En el siguiente tick, esos chunks se copian de `front` a `back` para restaurar el invariante. El coste de la copia es proporcional a los chunks que cambiaron, no a la arena completa.
+
+Las fases checkerboard y el outbox se insertan en el paso 3 cuando llegue el scheduler (Fase 3) y el autómata (Fase 4).
 
 ### 4.3 Resincronización
 
-Tras el swap, el buffer que era frontal queda como destino del próximo tick. Los chunks que no se tocaron deben copiarse o marcarse para no perder su estado. La estrategia prevista:
+Implementada en la Fase 2:
 
-- dirty flags por chunk,
-- copia selectiva de chunks sucios,
-- reutilización de datos estáticos cuando el chunk no cambió.
+- `ChunkMeta` mantiene un flag `CHUNK_DIRTY` (bit 0) y un flag `CHUNK_ACTIVE` (bit 1), ambos en un `AtomicU8`, más una generación `AtomicU32`.
+- `World::resync_dirty` recorre los metadatos y copia solo los chunks sucios de `front` a `back`, fila de 8 vóxeles por campo.
+- Al terminar, limpia el flag sucio de cada chunk copiado.
+- `TickStats` expone `resynced_chunks` y `resynced_bytes` para medir el coste.
 
-La implementación exacta se cierra en la Fase 2 con benchmarks.
+Un chunk no contiguo en el layout canónico se copia en 8 × 8 filas de 8 vóxeles por campo. Es correcto y selectivo; una futura arena segmentada o un layout de chunk contiguo puede reducir el número de operaciones.
+
+El flag `active` marca chunks con material que cae. La Fase 2 lo activa al escribir arena, pero todavía no lo limpia automáticamente: la gestión de activación pertenece a la Fase 4.
 
 ## 5. Outbox determinista
 
@@ -226,9 +238,32 @@ pub trait ChunkScheduler {
 
 El contrato exige visitar cada chunk exactamente una vez. El closure puede leer datos compartidos y escribir solo en el chunk que recibe. `SingleThreadScheduler` implementa el contrato de forma trivial.
 
-### 7.3 Comandos
+### 7.3 Runtime
 
-`WorldCommand` es la única vía de mutación externa:
+`SandRuntime` posee el `World` y la `CommandQueue` y es la frontera normal para el juego:
+
+```rust
+pub struct SandRuntime {
+    world: World,
+    commands: CommandQueue,
+    paused: bool,
+    last_stats: TickStats,
+}
+```
+
+Responsabilidades:
+
+- drenar comandos al inicio del tick,
+- consumir `Pause`/`Resume` sin aplicarlos al mundo,
+- aplicar ediciones aunque la simulación esté en pausa,
+- ejecutar `World::tick` cuando no está en pausa,
+- exponer `last_stats`, `snapshot()` y `dirty_chunks()`.
+
+En pausa, el contador de tick no avanza pero las ediciones sí se aplican y se publican sus estadísticas.
+
+### 7.4 Comandos
+
+`WorldCommand` es la única vía de mutación externa. El vocabulario vive en `sand3d-core` para que `World` pueda aplicar ediciones headless; `sand3d-runtime` lo reexporta junto a la cola (ADR-017):
 
 - `SetVoxel { x, y, z, material }`
 - `Brush { center, radius, material }`
@@ -238,7 +273,7 @@ El contrato exige visitar cada chunk exactamente una vez. El closure puede leer 
 
 `CommandQueue` es FIFO. El runtime la drena al inicio de un tick. Esto habilita replay, herramientas de edición, scripting y, a futuro, lockstep multijugador.
 
-### 7.4 Snapshots
+### 7.5 Snapshots
 
 `FrameSnapshot` describe el frame completado:
 
@@ -246,10 +281,12 @@ El contrato exige visitar cada chunk exactamente una vez. El closure puede leer 
 pub struct FrameSnapshot {
     pub tick: u64,
     pub front_buffer: u8,
+    pub dirty_chunks: u32,
+    pub active_chunks: u32,
 }
 ```
 
-En fases posteriores incluirá el identificador de la región, el rango de buffers válidos y los chunks modificados. El render nunca lee un buffer que la simulación esté escribiendo.
+En fases posteriores incluirá el identificador de la región, el rango de buffers válidos y la lista de chunks modificados. El render nunca lee un buffer que la simulación esté escribiendo.
 
 ## 8. Renderer
 

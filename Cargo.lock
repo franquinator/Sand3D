@@ -1616,6 +1616,7 @@ dependencies = [
  "pollster",
  "sand3d-core",
  "sand3d-render-wgpu",
+ "sand3d-runtime",
  "web-sys",
  "wgpu",
  "winit",

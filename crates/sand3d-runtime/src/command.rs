@@ -1,27 +1,11 @@
-use sand3d_core::Material;
-
-/// Commands are the only supported way for the game, tools or network layer to
-/// mutate the world. They are applied at the start of a simulation tick.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorldCommand {
-    SetVoxel {
-        x: u32,
-        y: u32,
-        z: u32,
-        material: Material,
-    },
-    Brush {
-        center: [i32; 3],
-        radius: u32,
-        material: Material,
-    },
-    Clear,
-    Pause,
-    Resume,
-}
+pub use sand3d_core::WorldCommand;
 
 /// FIFO command queue. The render/input thread pushes; the simulation thread
 /// drains at the tick boundary.
+///
+/// The command vocabulary itself lives in `sand3d-core` so `World` can apply
+/// edits without depending on this crate. It is re-exported here because the
+/// runtime is the normal boundary for game code.
 #[derive(Clone, Debug, Default)]
 pub struct CommandQueue {
     pending: Vec<WorldCommand>,
@@ -44,6 +28,10 @@ impl CommandQueue {
         self.pending.is_empty()
     }
 
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
+
     /// Removes and returns all pending commands in submission order.
     pub fn drain(&mut self) -> Vec<WorldCommand> {
         std::mem::take(&mut self.pending)
@@ -53,6 +41,7 @@ impl CommandQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sand3d_core::Material;
 
     #[test]
     fn commands_are_drained_in_order() {
@@ -70,5 +59,21 @@ mod tests {
         assert!(matches!(drained[0], WorldCommand::Pause));
         assert!(matches!(drained[1], WorldCommand::SetVoxel { .. }));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn commands_classify_edits() {
+        assert!(
+            WorldCommand::SetVoxel {
+                x: 0,
+                y: 0,
+                z: 0,
+                material: Material::Sand,
+            }
+            .is_edit()
+        );
+        assert!(WorldCommand::Clear.is_edit());
+        assert!(!WorldCommand::Pause.is_edit());
+        assert!(!WorldCommand::Resume.is_edit());
     }
 }

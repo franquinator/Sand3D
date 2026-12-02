@@ -1,7 +1,8 @@
 //! Web entrypoint for Sand3D.
 //!
-//! Phase 1 compiles the crate and installs the panic hook. The full WGPU +
-//! Web Worker bootstrap is completed in Phase 5, when the renderer exists.
+//! Phase 2 compiles the crate, installs the panic hook and runs the native
+//! stub. The full WGPU + Web Worker bootstrap is completed in Phase 5, when the
+//! renderer and the worker coordinator exist.
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -11,7 +12,7 @@ use wasm_bindgen::prelude::*;
 pub fn start() -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
     sand3d_app::run();
-    web_sys::console::log_1(&"Sand3D web bootstrap: Phase 1 OK".into());
+    web_sys::console::log_1(&"Sand3D web bootstrap: Phase 2 OK".into());
     Ok(())
 }
 

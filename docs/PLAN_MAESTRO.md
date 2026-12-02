@@ -76,35 +76,37 @@ Riesgos:
 
 ### Fase 2 — `World`, arena y doble buffer
 
+**Estado: completada.**
+
 Objetivo: representar el mundo real en memoria y ejecutar el ciclo de swap.
 
 Tareas:
 
-1. Definir `World` con buffers SoA y metadatos de chunk.
-2. Implementar la arena contigua con los offsets canónicos o una alternativa equivalente documentada.
-3. Inicializar el mundo: suelo, paredes y capas de arena.
-4. Implementar `front`/`back`, `std::mem::swap` y resincronización de chunks sucios.
-5. Añadir dirty flags por chunk.
-6. Exponer lectura segura de vóxeles y comandos de escritura.
-7. Tests de layout, swap, conservación de masa y límites.
+1. Definir `World` con buffers SoA y metadatos de chunk. ✅
+2. Implementar la arena contigua con los offsets canónicos o una alternativa equivalente documentada. ✅ (seis `Vec` SoA por buffer, ADR-018)
+3. Inicializar el mundo: suelo, paredes y capas de arena. ✅
+4. Implementar `front`/`back`, `std::mem::swap` y resincronización de chunks sucios. ✅
+5. Añadir dirty flags por chunk. ✅
+6. Exponer lectura segura de vóxeles y comandos de escritura. ✅
+7. Tests de layout, swap, conservación de masa y límites. ✅
 
 Entregables:
 
-- `World::new`, `World::get`, `World::apply_command`.
-- `World::tick` mínimo sin autómata complejo.
-- Estadísticas: chunks sucios, vóxeles activos, bytes copiados.
+- `World::new`, `World::get`, `World::apply_command`. ✅
+- `World::tick` mínimo sin autómata complejo. ✅
+- Estadísticas: chunks sucios, vóxeles activos, bytes copiados. ✅ (`TickStats`)
 
 Criterios de aceptación:
 
-- El swap no copia la arena completa.
-- Un chunk no modificado conserva su estado.
-- Los tests de conservación de masa pasan.
-- La lectura fuera de límites devuelve `Empty` o error explícito, nunca UB.
+- El swap no copia la arena completa. ✅ Verificado a nivel de puntero.
+- Un chunk no modificado conserva su estado. ✅ Verificado con resincronización selectiva.
+- Los tests de conservación de masa pasan. ✅
+- La lectura fuera de límites devuelve `Empty` o error explícito, nunca UB. ✅
 
 Riesgos:
 
-- Layout fijo 128³. Mitigación: parametrizar antes de streaming.
-- Coste de resincronización. Mitigación: medir y comparar copia selectiva vs. doble escritura.
+- Layout fijo 128³. Mitigación: `World` usa `WorldLayout` derivado de `WorldConfig`; las constantes canónicas siguen siendo del mundo por defecto.
+- Coste de resincronización. Mitigación: resincronización selectiva por chunk, medida en `TickStats`; benchmark formal pendiente.
 
 ### Fase 3 — Checkerboard y schedulers
 

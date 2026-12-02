@@ -1,20 +1,22 @@
 # Estado del proyecto
 
 **Fecha:** 2026-12-02  
-**Fase actual:** Fase 1 completada. Fase 2 pendiente de inicio.
+**Fase actual:** Fase 2 completada. Fase 3 pendiente de inicio.
 
 ## 1. Resumen
 
-Sand3D ya tiene un workspace Rust compilable, una arquitectura de crates separada y un ciclo de vida WGPU validado en escritorio. La simulación de arena todavía no existe: el siguiente paso es construir `World`, la arena SoA y el doble buffer.
+Sand3D ya representa el mundo real en memoria y ejecuta el ciclo completo de doble buffer. Existen `World`, `VoxelBuffer`, metadatos de chunk y `SandRuntime`; la demo nativa crea un mundo 128³, lo tickea cada frame e instrumenta el coste por tick.
+
+La simulación de arena (autómata, outbox y movimiento de partículas) todavía no existe: el gancho `World::tick_with` está preparado para que la Fase 3/4 lo conecte. El renderer sigue haciendo solo un clear pass.
 
 ## 2. Estado por fase
 
 | Fase | Estado | Notas |
 | --- | --- | --- |
 | 1. Entorno y esqueleto | ✅ Completada | Workspace, renderer bootstrap, demo nativa, entrypoint WASM. |
-| 2. `World` y doble buffer | ⏳ Pendiente | Siguiente fase. |
-| 3. Checkerboard y schedulers | ⏳ Pendiente | Incluye coordinador WASM. |
-| 4. Autómata y comandos | ⏳ Pendiente | Arena visible. |
+| 2. `World` y doble buffer | ✅ Completada | SoA, comandos, swap, resincronización selectiva, stats y tests. |
+| 3. Checkerboard y schedulers | ⏳ Pendiente | Siguiente fase. Incluye coordinador WASM. |
+| 4. Autómata y comandos | ⏳ Pendiente | Reglas de arena y outbox determinista. |
 | 5. Render instanciado | ⏳ Pendiente | Caras visibles y cámara. |
 | 6. Integración en juego | 🔭 Futura | No forma parte de la entrega inicial. |
 
@@ -32,17 +34,26 @@ Sand3D ya tiene un workspace Rust compilable, una arquitectura de crates separad
   - metadatos de chunk de 256 KiB,
   - outboxes de ~15,5 MiB,
   - total 50.069.504 B (~47,75 MiB).
-- Tests de offsets, alineación y capacidad de outbox.
+- `VoxelBuffer`: almacenamiento SoA con seis `Vec<u8>` (`material`, `velocity_x/y/z`, `flags`, `auxiliary`), accesores tipados y `clear`.
+- `ChunkMeta`: estructura de 64 B alineada a línea de caché con `AtomicU8` de flags (`CHUNK_DIRTY`, `CHUNK_ACTIVE`) y `AtomicU32` de generación.
+- `World`:
+  - layout parametrizado por `WorldConfig`,
+  - doble buffer `front`/`back` con `std::mem::swap` O(1),
+  - lectura/escritura segura con `get`, `get_checked`, `set`,
+  - comandos `SetVoxel`, `Brush`, `Clear`,
+  - resincronización selectiva de chunks sucios,
+  - `tick`, `tick_with`, `TickStats`, conteo de materiales,
+  - escena demo determinista con suelo, perímetro y bloque de arena.
+- Tests de límites, swap a nivel de puntero, resincronización selectiva, metadatos, conservación de masa, igualdad de buffers, escritura simulada en `back` y escena demo.
 
 ### `sand3d-runtime`
 
-- `Phase::{Red, Black}` y cálculo por paridad de chunk.
-- `ChunkScheduler` como trait de scheduler.
-- `SingleThreadScheduler` determinista y monohilo.
-- `chunks_for_phase` con orden ascendente.
-- `WorldCommand` y `CommandQueue` FIFO.
-- `FrameSnapshot` mínimo con tick y buffer frontal.
-- Tests de fases, visitas únicas y orden de comandos.
+- `SandRuntime`: posee `World` + `CommandQueue`, gestiona pausa/reanudación, drena comandos y produce `TickStats`.
+- Commands `Pause`/`Resume` consumidos por el runtime; las ediciones se aplican incluso en pausa.
+- `FrameSnapshot` ampliado con `tick`, `front_buffer`, `dirty_chunks` y `active_chunks`.
+- `dirty_chunks()` para que el renderer remeshe solo lo cambiado.
+- `Phase::{Red, Black}`, `ChunkScheduler` y `SingleThreadScheduler` (oráculo monohilo para la Fase 3).
+- `CommandQueue` FIFO; el vocabulario `WorldCommand` vive en `sand3d-core` y se reexporta aquí.
 
 ### `sand3d-render-wgpu`
 
@@ -61,8 +72,9 @@ Sand3D ya tiene un workspace Rust compilable, una arquitectura de crates separad
 - Ventana 1280 × 720, título con las dimensiones del mundo.
 - Creación de `Arc<Window>` y `Surface<'static>`.
 - Inicialización de adapter/device/queue con `pollster`.
+- Mundo demo 128³ creado con `SandRuntime::with_demo_scene` y tickeado cada frame.
+- Log de creación del mundo y de la media de tick cada 120 ticks.
 - Cierre con `Escape` o botón de cerrar.
-- Bucle de redibujado continuo para validar la superficie.
 
 ### `sand3d-web`
 
@@ -77,7 +89,7 @@ Comandos ejecutados en Windows con Rust 1.100.1:
 
 ```text
 cargo check --workspace --all-targets          ✅
-cargo test --workspace                         ✅ 15 tests
+cargo test --workspace                         ✅ 40 tests
 cargo clippy --workspace --all-targets -- -D warnings  ✅
 cargo fmt --all -- --check                     ✅
 cargo check --workspace --target wasm32-unknown-unknown ✅
@@ -85,18 +97,20 @@ cargo check --workspace --target wasm32-unknown-unknown ✅
 
 Resultado de tests:
 
-- `sand3d-core`: 11 tests.
-- `sand3d-runtime`: 4 tests.
-- Total: 15 tests, 0 fallos.
+- `sand3d-core`: 32 tests.
+- `sand3d-runtime`: 8 tests.
+- Total: 40 tests, 0 fallos.
 
-Prueba de humo nativa:
+Prueba de humo nativa (8 s):
 
 ```text
-target\debug\sand3d.exe ejecutado durante 6 s
 [INFO sand3d_app::native] Using GPU: Radeon (TM) RX 470 Graphics (Vulkan, DiscreteGpu)
+[INFO sand3d_app::native] World 128x128x128: 4096 chunks, 167936 sand, 80900 wall, 12 MiB per buffer
+[INFO sand3d_app::native] tick=120 avg=44.0us dirty=0 active=384 front=0
+[INFO sand3d_app::native] tick=1200 avg=27.1us dirty=0 active=384 front=0
 ```
 
-La ventana se mantuvo abierta y se cerró sin errores de superficie.
+La ventana se mantuvo abierta y se cerró sin errores de superficie. El tick medio se estabiliza en torno a 23–31 µs con el mundo demo y sin autómata.
 
 Toolchain:
 
@@ -110,38 +124,42 @@ componentes: rustfmt, clippy
 
 ## 5. Limitaciones conocidas
 
-1. **No hay simulación.** `World` no existe como estructura de datos; solo están las constantes y helpers.
+1. **No hay autómata de arena.** `World::tick` no modifica vóxeles; el gancho `tick_with` espera al scheduler de la Fase 3 y a las reglas de la Fase 4.
 2. **El renderer solo limpia la pantalla.** No hay pipeline, meshing, cámara ni instancias.
 3. **No hay workers nativos ni WASM.** Solo existe el scheduler monohilo de referencia.
-4. **El layout es fijo para 128³.** El streaming de regiones requerirá parametrización.
-5. **No hay guardado, carga, replay ni streaming.**
-6. **No hay benchmarks.** Se añadirán desde la Fase 2.
-7. **No hay repositorio Git inicializado.**
-8. **No hay empaquetado web.** `wasm-pack`, `wasm-bindgen-cli` y `trunk` no están instalados; `cargo check` no los necesita.
-9. **La demo usa bucle continuo.** El frame pacing y la simulación a tick fijo llegan en fases posteriores.
-10. **El fallback WebGL no está previsto.** Si el navegador no soporta WebGPU, no habrá render WGPU en v1.
+4. **`active` no se limpia automáticamente.** Un chunk marcado activo permanece activo hasta que el código llame a `clear_chunk_active`; la Fase 4 debe gestionar la activación.
+5. **El almacenamiento SoA usa un `Vec` por campo.** Es equivalente seguro al layout canónico de arena única; la consolidación en una sola arena queda pendiente y no afecta a la API pública.
+6. **`layout.rs` es fijo para 128³.** `World` usa un layout derivado de `WorldConfig`, pero las constantes canónicas de offsets siguen siendo del mundo por defecto.
+7. **No hay guardado, carga, replay ni streaming.**
+8. **No hay benchmarks formales.** Solo la instrumentación de tick de la demo.
+9. **No hay empaquetado web.** `wasm-pack`, `wasm-bindgen-cli` y `trunk` no están instalados; `cargo check` no los necesita.
+10. **La demo usa bucle continuo y un tick por frame.** El tick fijo a 60 Hz y el frame pacing llegan con el scheduler.
+11. **El fallback WebGL no está previsto.** Si el navegador no soporta WebGPU, no habrá render WGPU en v1.
 
 ## 6. Deuda técnica consciente
 
-- `FrameSnapshot` es mínimo y cambiará en Fase 2.
-- `WorldConfig` es genérico, pero `layout.rs` usa constantes del mundo por defecto.
+- `FrameSnapshot` todavía no identifica la región ni el rango de chunks; se ampliará con el streaming.
 - El renderer no expone aún un `RenderGraph` ni un pass inyectable.
 - El outbox está dimensionado pero no implementado.
-- La política de resincronización de chunks tras el swap está documentada, no implementada.
+- La resincronización copia filas de 8 vóxeles por campo porque un chunk no es contiguo en el layout canónico; se puede optimizar con un layout de chunk contiguo o arena segmentada.
 - El scheduler nativo y el WASM comparten trait, pero solo existe la implementación monohilo.
+- `World::set` escribe ambos buffers y marca sucio; durante un tick, la simulación debe usar `back_mut()` + `mark_chunk_dirty` para respetar el ciclo.
 
 ## 7. Próximos pasos
 
-1. Implementar `World` en `sand3d-core` con buffers SoA y metadatos de chunk.
-2. Añadir inicialización del mundo y lectura/escritura de vóxeles.
-3. Implementar `front`/`back`, swap y dirty flags.
-4. Añadir el primer test de conservación de masa.
-5. Diseñar el scheduler nativo y el contrato de mensajes WASM.
-6. Instrumentar tiempos de tick antes de optimizar.
+1. Implementar el scheduler nativo checkerboard con hilos de sistema.
+2. Añadir la cola de chunks por fase y la barrera entre Rojo y Negro.
+3. Diseñar el coordinador WASM y el contrato de mensajes para workers aislados.
+4. Conectar `World::tick_with` al scheduler para simular de verdad.
+5. Implementar el autómata de arena y el outbox determinista en Fase 4.
+6. Instrumentar tiempos por fase antes de optimizar.
 7. Actualizar la documentación y Memory MCP al cerrar cada fase.
 
 ## 8. Notas de coherencia
 
 - La decisión vigente es **lock-free práctico** (ADR-002). La restricción original de “sin atómicos” quedó superada.
 - El skill de arquitectura fue actualizado para reflejar la decisión vigente: prohibidos `Mutex`/`RwLock` en vóxeles, atómicos permitidos solo para coordinación.
+- El vocabulario `WorldCommand` vive en `sand3d-core` (ADR-017); la cola sigue en `sand3d-runtime`.
+- El almacenamiento SoA por campo es una representación segura equivalente al layout canónico (ADR-018).
 - La demo nativa es un cliente de referencia; el núcleo no depende de ella.
+- El repositorio Git está inicializado; la Fase 1 se congeló en `dcd92b2`.

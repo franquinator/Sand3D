@@ -8,8 +8,11 @@
 mod native {
     use std::error::Error;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
+    use sand3d_core::{Material, WorldConfig};
     use sand3d_render_wgpu::{Renderer, create_instance, request_adapter, request_device};
+    use sand3d_runtime::SandRuntime;
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
     use winit::event::{ElementState, WindowEvent};
@@ -26,11 +29,15 @@ mod native {
         window: Option<Arc<Window>>,
         renderer: Option<Renderer>,
         instance: Option<wgpu::Instance>,
+        runtime: Option<SandRuntime>,
+        tick_count: u64,
+        tick_time: Duration,
+        tick_samples: u32,
     }
 
     impl Sand3dApp {
         fn initialize(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-            let world = sand3d_core::WorldConfig::DEFAULT;
+            let world = WorldConfig::DEFAULT;
             let attributes = Window::default_attributes()
                 .with_title(format!(
                     "Sand3D - {}x{}x{} sandbox",
@@ -57,9 +64,27 @@ mod native {
             let renderer =
                 Renderer::new(surface, &adapter, device, queue, size.width, size.height)?;
 
+            // Phase 2: build the real world headlessly and tick it every frame.
+            // The renderer still only clears; the instanced voxel pass lands in
+            // Phase 5. Ticking now validates the double-buffer lifecycle and
+            // provides the first timing counters.
+            let runtime = SandRuntime::with_demo_scene(world)?;
+            let world_ref = runtime.world();
+            log::info!(
+                "World {}x{}x{}: {} chunks, {} sand, {} wall, {} MiB per buffer",
+                world_ref.config().size[0],
+                world_ref.config().size[1],
+                world_ref.config().size[2],
+                world_ref.chunk_count(),
+                world_ref.count_material(Material::Sand),
+                world_ref.count_material(Material::Wall),
+                world_ref.buffer_bytes() / (1024 * 1024),
+            );
+
             self.window = Some(window);
             self.renderer = Some(renderer);
             self.instance = Some(instance);
+            self.runtime = Some(runtime);
             Ok(())
         }
     }
@@ -107,6 +132,28 @@ mod native {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    if let Some(runtime) = &mut self.runtime {
+                        let started = Instant::now();
+                        let stats = runtime.tick();
+                        self.tick_time += started.elapsed();
+                        self.tick_samples += 1;
+                        self.tick_count += 1;
+
+                        if self.tick_count.is_multiple_of(120) {
+                            let average_us = self.tick_time.as_secs_f64() * 1e6
+                                / f64::from(self.tick_samples.max(1));
+                            log::info!(
+                                "tick={} avg={average_us:.1}us dirty={} active={} front={}",
+                                stats.tick,
+                                stats.dirty_chunks,
+                                stats.active_chunks,
+                                runtime.snapshot().front_buffer,
+                            );
+                            self.tick_time = Duration::ZERO;
+                            self.tick_samples = 0;
+                        }
+                    }
+
                     if let Some(renderer) = &mut self.renderer {
                         if let Err(err) = renderer.render() {
                             log::error!("Frame failed: {err}");
@@ -118,9 +165,10 @@ mod native {
         }
 
         fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-            // Phase 1 uses a continuous redraw loop so the clear pass stays
-            // visible and the surface lifecycle is exercised. The fixed-tick
-            // simulation and frame pacing arrive in later phases.
+            // Phase 2 still uses a continuous redraw loop. The world ticks once
+            // per frame so the double-buffer lifecycle and the timing counters
+            // are exercised. Fixed-rate simulation and frame pacing arrive with
+            // the scheduler in Phase 3.
             if let Some(window) = &self.window {
                 window.request_redraw();
             }

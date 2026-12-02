@@ -369,3 +369,48 @@ Versiones actuales:
 - Builds reproducibles.
 - Las actualizaciones se hacen de forma deliberada, no automática.
 - Hay que revisar changelogs al actualizar.
+
+---
+
+## ADR-017 — El vocabulario de comandos vive en el núcleo
+
+**Fecha:** 2026-12-02  
+**Estado:** Aceptada
+
+### Contexto
+
+En la Fase 1, `WorldCommand` vivía en `sand3d-runtime`. La Fase 2 introduce `World`, que debe poder aplicar ediciones sin depender del runtime ni invertir la dirección de dependencias.
+
+### Decisión
+
+Mover el enum `WorldCommand` a `sand3d-core`. `sand3d-runtime` mantiene la `CommandQueue` y reexporta el vocabulario para que el juego siga teniendo un único punto de entrada.
+
+### Consecuencias
+
+- `World::apply_command` funciona headless, sin scheduler ni presentación.
+- La cola sigue siendo responsabilidad del runtime.
+- `sand3d-core` no gana dependencias de concurrencia ni de ventana.
+- El juego puede importar el comandos desde `sand3d_runtime` sin cambios.
+
+---
+
+## ADR-018 — Almacenamiento SoA por campo y consolidación futura en arena única
+
+**Fecha:** 2026-12-02  
+**Estado:** Aceptada (representación); consolidación futura
+
+### Contexto
+
+El layout canónico describe una arena única con offsets fijos y alineados a 64 bytes. Implementar esa arena directamente en la Fase 2 exige gestión manual de memoria, `unsafe` y un allocator propio, lo que añade riesgo antes de tener la simulación.
+
+### Decisión
+
+Representar cada buffer frontal/trasero como un `VoxelBuffer` con seis `Vec<u8>` independientes, uno por campo. Mantener el índice canónico `x + y * W + z * W * H` y todos los accesores tipados. No exponer el allocator en la API pública.
+
+### Consecuencias
+
+- Implementación segura, sin `unsafe`, y con tests de límites.
+- El rendimiento es suficiente para validar el ciclo de doble buffer (~23–31 µs por tick en la demo).
+- La copia de chunks no puede ser un `memcpy` contiguo porque un chunk no es contiguo en el layout; se copia por filas de 8 vóxeles.
+- La consolidación en una arena única (o en chunks contiguos) queda como optimización posterior sin romper la API.
+- Los offsets de `layout.rs` siguen siendo el contrato canónico de la futura arena.

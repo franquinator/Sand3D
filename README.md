@@ -4,17 +4,19 @@ Motor de simulación de arena 3D pensado como **librería integrable en un video
 
 ## Estado actual
 
-**Fase 1 completada: entorno y esqueleto ejecutable.**
+**Fase 2 completada: `World` SoA con doble buffer.**
 
 - Workspace Rust con crates separados por responsabilidad.
 - Núcleo SoA, configuración de mundo, materiales e indexación con tests.
 - Layout de arena documentado y verificado byte a byte.
-- Runtime con fases checkerboard, scheduler de referencia y cola de comandos.
-- Renderer WGPU independiente de `winit`.
-- Demo de escritorio con `winit` + WGPU que crea superficie, adapter, device y presenta un clear pass.
+- `World` con doble buffer, swap O(1), comandos de edición y resincronización selectiva de chunks sucios.
+- `VoxelBuffer` SoA y `ChunkMeta` alineado a línea de caché con dirty/active flags y generación.
+- `SandRuntime` con cola de comandos, pausa/reanudación, snapshots y estadísticas de tick.
+- Demo de escritorio que crea un mundo 128³, lo tickea cada frame y mide el coste por tick.
 - Entrypoint WASM compilable para `wasm32-unknown-unknown`.
+- Renderer WGPU independiente de `winit`.
 
-La simulación de arena, el meshing instanciado y los workers WASM todavía no están implementados: pertenecen a las fases 2–5.
+La simulación de arena (autómata, outbox), el scheduler paralelo, el meshing instanciado y los workers WASM todavía no están implementados: pertenecen a las fases 3–5.
 
 ## Inicio rápido
 
@@ -37,14 +39,14 @@ cargo fmt --all -- --check
 cargo check --workspace --target wasm32-unknown-unknown
 ```
 
-La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. En esta fase solo se dibuja un color de fondo: sirve para validar el ciclo de vida de la superficie y la inicialización de WGPU.
+La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La demo crea la escena de ejemplo, ejecuta un tick por frame y registra la media de tick cada 120 frames. El renderer todavía solo dibuja un color de fondo; el pase instanciado llega en la Fase 5.
 
 ## Estructura del workspace
 
 | Crate | Responsabilidad |
 | --- | --- |
-| `sand3d-core` | Simulación pura: configuración, materiales, indexación y layout de memoria. Sin ventana, GPU, hilos ni WASM. |
-| `sand3d-runtime` | Scheduler, fases, comandos y snapshots. Es la frontera entre el juego y la simulación. |
+| `sand3d-core` | Simulación pura: configuración, materiales, indexación, layout, `VoxelBuffer`, `World` y comandos. Sin ventana, GPU, hilos ni WASM. |
+| `sand3d-runtime` | Orquestación: `SandRuntime`, cola de comandos, pausa, snapshots, fases y schedulers. Es la frontera entre el juego y la simulación. |
 | `sand3d-render-wgpu` | Renderer WGPU reutilizable. No posee ventana ni event loop. |
 | `sand3d-app` | Cliente de escritorio de referencia: `winit` + WGPU. |
 | `sand3d-web` | Entrypoint WASM y, en fases posteriores, coordinación de Web Workers. |
@@ -87,21 +89,22 @@ sand3d-render-wgpu      sand3d-app (nativo)
 | Fase | Entrega |
 | --- | --- |
 | 1 | Entorno, workspace, renderer bootstrap y entrypoint nativo. **Completada.** |
-| 2 | `World` SoA, arena de doble buffer, swap y resincronización de chunks. |
+| 2 | `World` SoA, arena de doble buffer, swap y resincronización de chunks. **Completada.** |
 | 3 | Scheduler checkerboard nativo y coordinador WASM con workers aislados. |
 | 4 | Autómata de arena, outbox determinista y comandos de edición. |
 | 5 | Meshing de caras visibles, instancing WGPU, cámara y demo interactiva. |
 | 6 | Integración en videojuego: regiones, streaming, save/load, replay, API estable y FFI opcional. |
 
-## Limitaciones conocidas de la Fase 1
+## Limitaciones conocidas de la Fase 2
 
-- No hay simulación: `World` todavía no existe como estructura de datos.
+- No hay autómata de arena: `World::tick` no mueve vóxeles todavía; el gancho `tick_with` está listo para la Fase 3/4.
 - El renderer solo ejecuta un clear pass.
 - No hay meshing, buffers de instancias ni cámara.
 - No hay workers nativos ni WASM; el scheduler de referencia es monohilo.
+- El flag `active` no se limpia automáticamente; la Fase 4 debe gestionar la activación.
+- El almacenamiento SoA usa un `Vec` por campo; la consolidación en una arena única está pendiente y no afecta a la API.
 - No hay guardado, carga, replay ni streaming de regiones.
 - `wasm-pack`, `wasm-bindgen-cli` y `trunk` no son necesarios para `cargo check`, pero harán falta para empaquetar la demo web.
-- No hay repositorio Git inicializado en este directorio.
 
 ## Licencia
 
