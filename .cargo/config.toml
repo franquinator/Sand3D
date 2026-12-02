@@ -1,0 +1,4 @@
+[target.wasm32-unknown-unknown]
+# SIMD is allowed. Atomics are deliberately NOT enabled: the web runtime uses
+# isolated workers with message passing, never SharedArrayBuffer.
+rustflags = ["-C", "target-feature=+simd128"]

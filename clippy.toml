@@ -1,0 +1,8 @@
+# Locks are forbidden in the simulation data path. Atomics are allowed for
+# lock-free coordination (work queues, dirty flags, phase barriers).
+disallowed-types = [
+    "std::sync::Mutex",
+    "std::sync::RwLock",
+    "parking_lot::Mutex",
+    "parking_lot::RwLock",
+]

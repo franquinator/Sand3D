@@ -1,0 +1,10 @@
+# Normalize text files to LF in the repository so builds and diffs are stable
+# across Windows and Unix checkouts.
+* text=auto eol=lf
+
+# Binary assets must never be converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.wasm binary

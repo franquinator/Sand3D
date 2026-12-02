@@ -1,0 +1,10 @@
+/target
+/dist
+/pkg
+*.wasm
+*.wasm.map
+.opencode/memory.json
+.opencode/memory.json.lock
+.opencode/memory.jsonl
+.opencode/memory.jsonl.lock
+.DS_Store

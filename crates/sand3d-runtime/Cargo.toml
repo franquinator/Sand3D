@@ -1,0 +1,9 @@
+[package]
+name = "sand3d-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sand3d-core = { path = "../sand3d-core" }
