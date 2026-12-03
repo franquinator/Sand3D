@@ -4,6 +4,7 @@ members = [
     "crates/sand3d-core",
     "crates/sand3d-runtime",
     "crates/sand3d-render-wgpu",
+    "crates/sand3d-ui",
     "crates/sand3d-app",
     "crates/sand3d-web",
 ]

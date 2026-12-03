@@ -19,6 +19,7 @@ path = "src/main.rs"
 sand3d-core = { path = "../sand3d-core" }
 sand3d-render-wgpu = { path = "../sand3d-render-wgpu" }
 sand3d-runtime = { path = "../sand3d-runtime" }
+sand3d-ui = { path = "../sand3d-ui" }
 bytemuck.workspace = true
 egui = { version = "0.38.0", features = ["default_fonts"] }
 egui-wgpu = "0.38.0"

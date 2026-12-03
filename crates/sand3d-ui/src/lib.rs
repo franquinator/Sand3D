@@ -1,37 +1,65 @@
-use super::{MAX_WORLD_SIZE, MIN_WORLD_SIZE, WORLD_CHUNK_SIZE};
+//! Shared egui UI for Sand3D native and web clients.
+
+pub const DEFAULT_CUSTOM_BRUSH_RADIUS: u32 = 96;
+pub const DEFAULT_TICK_HZ: f32 = 60.0;
+pub const DEFAULT_CAMERA_SPEED: f32 = 60.0;
+pub const DEFAULT_LOOK_SENSITIVITY: f32 = 0.0025;
+pub const DEFAULT_FOV_DEGREES: f32 = 55.0;
+pub const MIN_WORLD_SIZE: u32 = 16;
+pub const MAX_WORLD_SIZE: u32 = 256;
+pub const WORLD_CHUNK_SIZE: u32 = 8;
+
+pub const FIXED_BRUSH_RADII: [(u32, u32); 9] = [
+    (1, 1),
+    (2, 2),
+    (3, 4),
+    (4, 8),
+    (5, 16),
+    (6, 24),
+    (7, 32),
+    (8, 48),
+    (9, 64),
+];
+
+/// Returns the fixed brush radius for a numeric key `1..=9`.
+pub fn brush_radius_for_digit(digit: u32) -> Option<u32> {
+    FIXED_BRUSH_RADII
+        .iter()
+        .find_map(|(key, radius)| (*key == digit).then_some(*radius))
+}
 
 /// Values copied out of the runtime for one frame of UI.
 #[derive(Clone, Copy, Default)]
-pub(super) struct UiStats {
-    pub(super) fps: f32,
-    pub(super) tick: u64,
-    pub(super) active_chunks: u32,
-    pub(super) dirty_chunks: u32,
-    pub(super) materials: Option<(u64, u64)>,
+pub struct UiStats {
+    pub fps: f32,
+    pub tick: u64,
+    pub active_chunks: u32,
+    pub dirty_chunks: u32,
+    pub materials: Option<(u64, u64)>,
 }
 
 /// Editable settings and one-shot actions produced by the UI.
-pub(super) struct UiSettings {
-    pub(super) menu_open: bool,
-    pub(super) brush_radius: u32,
-    pub(super) brush_is_custom: bool,
-    pub(super) custom_brush_radius: u32,
-    pub(super) tick_hz: f32,
-    pub(super) camera_speed: f32,
-    pub(super) look_sensitivity: f32,
-    pub(super) fov_degrees: f32,
-    pub(super) paused: bool,
-    pub(super) world_size: [u32; 3],
-    pub(super) world_size_draft: [u32; 3],
-    pub(super) uniform_size: bool,
-    pub(super) close_menu: bool,
-    pub(super) apply_resize: bool,
-    pub(super) refresh_stats: bool,
-    pub(super) clear_world: bool,
-    pub(super) reload_demo: bool,
+pub struct UiSettings {
+    pub menu_open: bool,
+    pub brush_radius: u32,
+    pub brush_is_custom: bool,
+    pub custom_brush_radius: u32,
+    pub tick_hz: f32,
+    pub camera_speed: f32,
+    pub look_sensitivity: f32,
+    pub fov_degrees: f32,
+    pub paused: bool,
+    pub world_size: [u32; 3],
+    pub world_size_draft: [u32; 3],
+    pub uniform_size: bool,
+    pub close_menu: bool,
+    pub apply_resize: bool,
+    pub refresh_stats: bool,
+    pub clear_world: bool,
+    pub reload_demo: bool,
 }
 
-fn validate_world_size(size: [u32; 3]) -> Result<(), &'static str> {
+pub fn validate_world_size(size: [u32; 3]) -> Result<(), &'static str> {
     if size.contains(&0) {
         return Err("Las dimensiones deben ser mayores que cero.");
     }
@@ -48,7 +76,7 @@ fn validate_world_size(size: [u32; 3]) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(super) fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettings) {
+pub fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettings) {
     egui::Window::new("Sand3D HUD")
         .title_bar(false)
         .resizable(false)
@@ -84,7 +112,7 @@ pub(super) fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettin
         });
 }
 
-pub(super) fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats) {
+pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats) {
     let mut open = settings.menu_open;
     egui::Window::new("Configuración")
         .open(&mut open)

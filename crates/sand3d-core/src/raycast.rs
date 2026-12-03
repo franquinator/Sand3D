@@ -25,7 +25,12 @@ pub struct RaycastHit {
 ///
 /// `origin` and `dir` are in world voxel coordinates. `dir` does not need to be
 /// normalized. `max_distance` is in world units.
-pub fn raycast(world: &World, origin: [f32; 3], dir: [f32; 3], max_distance: f32) -> Option<RaycastHit> {
+pub fn raycast(
+    world: &World,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    max_distance: f32,
+) -> Option<RaycastHit> {
     let len2 = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
     if len2 <= 1e-12 || !max_distance.is_finite() || max_distance <= 0.0 {
         return None;
@@ -33,9 +38,21 @@ pub fn raycast(world: &World, origin: [f32; 3], dir: [f32; 3], max_distance: f32
     let inv_len = len2.sqrt().recip();
     let dir = [dir[0] * inv_len, dir[1] * inv_len, dir[2] * inv_len];
     let origin = [
-        if origin[0].is_finite() { origin[0] } else { return None },
-        if origin[1].is_finite() { origin[1] } else { return None },
-        if origin[2].is_finite() { origin[2] } else { return None },
+        if origin[0].is_finite() {
+            origin[0]
+        } else {
+            return None;
+        },
+        if origin[1].is_finite() {
+            origin[1]
+        } else {
+            return None;
+        },
+        if origin[2].is_finite() {
+            origin[2]
+        } else {
+            return None;
+        },
     ];
 
     let size = world.config().size;
@@ -66,9 +83,27 @@ pub fn raycast(world: &World, origin: [f32; 3], dir: [f32; 3], max_distance: f32
     ];
 
     let step = [
-        if dir[0] > 0.0 { 1 } else if dir[0] < 0.0 { -1 } else { 0 },
-        if dir[1] > 0.0 { 1 } else if dir[1] < 0.0 { -1 } else { 0 },
-        if dir[2] > 0.0 { 1 } else if dir[2] < 0.0 { -1 } else { 0 },
+        if dir[0] > 0.0 {
+            1
+        } else if dir[0] < 0.0 {
+            -1
+        } else {
+            0
+        },
+        if dir[1] > 0.0 {
+            1
+        } else if dir[1] < 0.0 {
+            -1
+        } else {
+            0
+        },
+        if dir[2] > 0.0 {
+            1
+        } else if dir[2] < 0.0 {
+            -1
+        } else {
+            0
+        },
     ];
 
     let mut t_max = [f32::INFINITY; 3];
@@ -93,7 +128,9 @@ pub fn raycast(world: &World, origin: [f32; 3], dir: [f32; 3], max_distance: f32
     // Max steps: enough to cross the whole diagonal.
     let max_steps = (size[0] + size[1] + size[2]) as usize + 4;
     for _ in 0..max_steps {
-        if voxel[0] < 0 || voxel[1] < 0 || voxel[2] < 0
+        if voxel[0] < 0
+            || voxel[1] < 0
+            || voxel[2] < 0
             || voxel[0] >= size[0] as i32
             || voxel[1] >= size[1] as i32
             || voxel[2] >= size[2] as i32

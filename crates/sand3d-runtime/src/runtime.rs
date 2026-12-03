@@ -435,12 +435,16 @@ mod tests {
             runtime.phase_chunks[0].len() + runtime.phase_chunks[1].len(),
             runtime.world().chunk_count()
         );
-        assert!(runtime.phase_chunks[0]
-            .iter()
-            .all(|&chunk| runtime.world().chunk_parity(chunk as usize) == Some(0)));
-        assert!(runtime.phase_chunks[1]
-            .iter()
-            .all(|&chunk| runtime.world().chunk_parity(chunk as usize) == Some(1)));
+        assert!(
+            runtime.phase_chunks[0]
+                .iter()
+                .all(|&chunk| runtime.world().chunk_parity(chunk as usize) == Some(0))
+        );
+        assert!(
+            runtime.phase_chunks[1]
+                .iter()
+                .all(|&chunk| runtime.world().chunk_parity(chunk as usize) == Some(1))
+        );
     }
 
     #[test]

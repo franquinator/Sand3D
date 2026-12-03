@@ -7,6 +7,11 @@ use egui_winit::State as EguiState;
 use sand3d_core::{Material, World, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
+use sand3d_ui::{
+    DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
+    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, UiSettings, UiStats,
+    WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
@@ -15,22 +20,10 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 const REACH: f32 = 64.0;
-const DEFAULT_CUSTOM_BRUSH_RADIUS: u32 = 96;
-const DEFAULT_TICK_HZ: f32 = 60.0;
-const DEFAULT_CAMERA_SPEED: f32 = 60.0;
-const DEFAULT_LOOK_SENSITIVITY: f32 = 0.0025;
-const DEFAULT_FOV_DEGREES: f32 = 55.0;
-const MIN_WORLD_SIZE: u32 = 16;
-const MAX_WORLD_SIZE: u32 = 256;
-const WORLD_CHUNK_SIZE: u32 = 8;
 
 mod egui_overlay;
-mod input;
-mod ui;
 
 use egui_overlay::{EguiPaintFrame, paint_egui};
-use input::fixed_brush_radius;
-use ui::{UiSettings, UiStats, draw_hud, draw_menu};
 
 /// Windowed Sand3D demo.
 pub struct Sand3dApp {
@@ -784,7 +777,7 @@ impl ApplicationHandler for Sand3dApp {
                         self.material_counts = Some((0, 0));
                     }
                     PhysicalKey::Code(code) if pressed => {
-                        if let Some(radius) = fixed_brush_radius(code) {
+                        if let Some(radius) = brush_radius_for_keycode(code) {
                             self.brush_radius = radius;
                             self.brush_is_custom = false;
                         } else if matches!(code, KeyCode::Digit0 | KeyCode::Numpad0) {
@@ -830,4 +823,20 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut app = Sand3dApp::default();
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+fn brush_radius_for_keycode(code: KeyCode) -> Option<u32> {
+    let digit = match code {
+        KeyCode::Digit1 | KeyCode::Numpad1 => 1,
+        KeyCode::Digit2 | KeyCode::Numpad2 => 2,
+        KeyCode::Digit3 | KeyCode::Numpad3 => 3,
+        KeyCode::Digit4 | KeyCode::Numpad4 => 4,
+        KeyCode::Digit5 | KeyCode::Numpad5 => 5,
+        KeyCode::Digit6 | KeyCode::Numpad6 => 6,
+        KeyCode::Digit7 | KeyCode::Numpad7 => 7,
+        KeyCode::Digit8 | KeyCode::Numpad8 => 8,
+        KeyCode::Digit9 | KeyCode::Numpad9 => 9,
+        _ => return None,
+    };
+    brush_radius_for_digit(digit)
 }

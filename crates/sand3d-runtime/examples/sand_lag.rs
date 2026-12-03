@@ -21,38 +21,54 @@ fn main() {
         .filter(|&v| v > 0)
         .unwrap_or(5);
     let name: String = env::args().nth(3).unwrap_or_default();
-    let worker_threads: Option<usize> = env::args().nth(4).and_then(|s| s.parse().ok()).filter(|&v| v > 0);
+    let worker_threads: Option<usize> = env::args()
+        .nth(4)
+        .and_then(|s| s.parse().ok())
+        .filter(|&v| v > 0);
 
     let config = WorldConfig::DEFAULT;
-    let [w, h, d] = [config.size[0] as usize, config.size[1] as usize, config.size[2] as usize];
+    let [w, h, d] = [
+        config.size[0] as usize,
+        config.size[1] as usize,
+        config.size[2] as usize,
+    ];
     let available = (w.saturating_sub(2)) * (h.saturating_sub(2)) * (d.saturating_sub(2));
     let placed = n.min(available);
     if !name.is_empty() {
         println!("nombre={name}");
     }
     let mut sc = SchedulerConfig::default();
-    if let Some(w) = worker_threads { sc.worker_threads = w; }
+    if let Some(w) = worker_threads {
+        sc.worker_threads = w;
+    }
     println!("granos_solicitados={n}");
     println!("granos_colocados={placed}");
     println!("intentos={attempts}");
     println!("steps_por_intento=100");
     println!("worker_threads={}", sc.worker_threads);
     println!();
-    println!("{:>8} {:>12} {:>12} {:>12} {:>12} {:>12}", "intento", "total_ms", "avg_ms", "p50_ms", "p95_ms", "max_ms");
+    println!(
+        "{:>8} {:>12} {:>12} {:>12} {:>12} {:>12}",
+        "intento", "total_ms", "avg_ms", "p50_ms", "p95_ms", "max_ms"
+    );
 
     let mut attempt_avgs: Vec<f64> = Vec::new();
     let mut attempt_totals: Vec<f64> = Vec::new();
 
     for attempt in 1..=attempts {
-        let mut runtime = SandRuntime::with_scheduler(config, sc)
-            .expect("valid world config");
+        let mut runtime = SandRuntime::with_scheduler(config, sc).expect("valid world config");
         let mut placed2 = 0usize;
         'place: for y in (1..h.saturating_sub(1)).rev() {
             for z in 1..d.saturating_sub(1) {
                 for x in 1..w.saturating_sub(1) {
-                    if placed2 >= n { break 'place; }
+                    if placed2 >= n {
+                        break 'place;
+                    }
                     runtime.push(sand3d_core::WorldCommand::SetVoxel {
-                        x: x as u32, y: y as u32, z: z as u32, material: Material::Sand,
+                        x: x as u32,
+                        y: y as u32,
+                        z: z as u32,
+                        material: Material::Sand,
                     });
                     placed2 += 1;
                 }
@@ -77,7 +93,10 @@ fn main() {
         let p50 = sorted[sorted.len() / 2];
         let p95 = sorted[(sorted.len() * 95) / 100];
 
-        println!("{:>8} {:>12.3} {:>12.3} {:>12.3} {:>12.3} {:>12.3}", attempt, total, avg, p50, p95, max);
+        println!(
+            "{:>8} {:>12.3} {:>12.3} {:>12.3} {:>12.3} {:>12.3}",
+            attempt, total, avg, p50, p95, max
+        );
         attempt_avgs.push(avg);
         attempt_totals.push(total);
     }
@@ -92,14 +111,24 @@ fn main() {
     // Append CSV log
     let log_path = "lag-arena-log.csv";
     let new_file = !std::path::Path::new(log_path).exists();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
         use std::io::Write;
         if new_file {
-            let _ = writeln!(f, "nombre,granos,intentos,steps,worker_threads,promedio_total_ms,promedio_avg_ms");
+            let _ = writeln!(
+                f,
+                "nombre,granos,intentos,steps,worker_threads,promedio_total_ms,promedio_avg_ms"
+            );
         }
         let safe_name = name.replace(',', ";");
         let wt = sc.worker_threads;
-        let _ = writeln!(f, "{safe_name},{n},{attempts},100,{wt},{promedio_total:.3},{promedio_avg:.3}");
+        let _ = writeln!(
+            f,
+            "{safe_name},{n},{attempts},100,{wt},{promedio_total:.3},{promedio_avg:.3}"
+        );
         println!("log={log_path}");
     }
 }
