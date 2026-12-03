@@ -9,3 +9,4 @@
 .opencode/memory.jsonl.lock
 .DS_Store
 /web-dist
+/lag-arena-log.csv
