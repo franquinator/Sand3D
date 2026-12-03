@@ -268,6 +268,47 @@ impl World {
         Ok(world)
     }
 
+    /// Creates a new world with `config`, copying the overlapping voxel region.
+    ///
+    /// The returned world owns fresh buffers: only the intersection of the old
+    /// and new dimensions is copied, and voxels outside the new bounds are
+    /// discarded. Copied chunks are marked active so the scheduler rescans
+    /// them; the renderer detects the configuration change and rebuilds its
+    /// chunk cache. The tick counter is preserved.
+    pub fn resized_preserving(&self, config: WorldConfig) -> Result<Self, WorldError> {
+        let mut resized = Self::new(config)?;
+        let copy_w = self.layout.width.min(resized.layout.width);
+        let copy_h = self.layout.height.min(resized.layout.height);
+        let copy_d = self.layout.depth.min(resized.layout.depth);
+
+        for z in 0..copy_d {
+            for y in 0..copy_h {
+                let src_start = self.layout.linear(0, y, z);
+                let dst_start = resized.layout.linear(0, y, z);
+                copy_row(&mut resized.front, &self.front, dst_start, src_start, copy_w);
+                copy_row(&mut resized.back, &self.back, dst_start, src_start, copy_w);
+            }
+        }
+
+        let chunk_size = resized.layout.chunk_size;
+        let copied = [
+            copy_w / chunk_size,
+            copy_h / chunk_size,
+            copy_d / chunk_size,
+        ];
+        for cz in 0..copied[2] {
+            for cy in 0..copied[1] {
+                for cx in 0..copied[0] {
+                    let chunk = resized.layout.chunk_index(cx, cy, cz);
+                    resized.chunk_meta[chunk].mark_active();
+                }
+            }
+        }
+
+        resized.tick = self.tick;
+        Ok(resized)
+    }
+
     /// World configuration.
     #[inline]
     pub fn config(&self) -> WorldConfig {
@@ -953,6 +994,18 @@ impl World {
     }
 }
 
+/// Copies one row (a contiguous run along X) between two buffers.
+fn copy_row(dst: &mut VoxelBuffer, src: &VoxelBuffer, dst_start: usize, src_start: usize, len: usize) {
+    let dst_end = dst_start + len;
+    let src_end = src_start + len;
+    dst.material[dst_start..dst_end].copy_from_slice(&src.material[src_start..src_end]);
+    dst.velocity_x[dst_start..dst_end].copy_from_slice(&src.velocity_x[src_start..src_end]);
+    dst.velocity_y[dst_start..dst_end].copy_from_slice(&src.velocity_y[src_start..src_end]);
+    dst.velocity_z[dst_start..dst_end].copy_from_slice(&src.velocity_z[src_start..src_end]);
+    dst.flags[dst_start..dst_end].copy_from_slice(&src.flags[src_start..src_end]);
+    dst.auxiliary[dst_start..dst_end].copy_from_slice(&src.auxiliary[src_start..src_end]);
+}
+
 /// Copies one chunk between buffers using row-sized slices.
 ///
 /// The canonical `x + y * W + z * W * H` layout means a chunk is not contiguous
@@ -1044,6 +1097,32 @@ mod tests {
         assert!(world.chunk_meta(chunk).unwrap().is_active());
         assert_eq!(world.dirty_chunk_count(), 1);
         assert!(world.active_chunk_count() >= 1);
+    }
+
+    #[test]
+    fn resize_preserves_overlapping_region() {
+        let mut world = small_world();
+        world.set(1, 2, 3, Material::Sand);
+        world.set(14, 14, 14, Material::Wall);
+
+        let grown = world
+            .resized_preserving(WorldConfig::new([24, 16, 16], 8))
+            .expect("grown world must be valid");
+        assert_eq!(grown.config().size, [24, 16, 16]);
+        assert_eq!(grown.get(1, 2, 3), Material::Sand);
+        assert_eq!(grown.get(14, 14, 14), Material::Wall);
+        assert_eq!(grown.count_material(Material::Sand), 1);
+        assert_eq!(grown.count_material(Material::Wall), 1);
+        assert!(grown.active_chunk_count() > 0);
+
+        let shrunk = world
+            .resized_preserving(WorldConfig::new([8, 8, 8], 8))
+            .expect("shrunk world must be valid");
+        assert_eq!(shrunk.config().size, [8, 8, 8]);
+        assert_eq!(shrunk.get(1, 2, 3), Material::Sand);
+        assert_eq!(shrunk.get(14, 14, 14), Material::Empty);
+        assert_eq!(shrunk.count_material(Material::Sand), 1);
+        assert_eq!(shrunk.count_material(Material::Wall), 0);
     }
 
     #[test]

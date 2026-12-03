@@ -117,6 +117,24 @@ impl SandRuntime {
         &self.world
     }
 
+    /// Replaces the world while keeping the scheduler, pause state and backend.
+    ///
+    /// The command queue and the last stats snapshot are reset because they
+    /// refer to the previous world.
+    pub fn replace_world(&mut self, world: World) {
+        self.phase_chunks = [world.chunks_for_parity(0), world.chunks_for_parity(1)];
+        self.world = world;
+        self.commands.clear();
+        self.last_stats = TickStats::default();
+    }
+
+    /// Resizes the world, preserving the overlapping voxel region.
+    pub fn resize_world(&mut self, config: WorldConfig) -> Result<(), WorldError> {
+        let world = self.world.resized_preserving(config)?;
+        self.replace_world(world);
+        Ok(())
+    }
+
     /// Mutable access to the command queue.
     ///
     /// Game/tool code should prefer [`SandRuntime::push`].
@@ -383,6 +401,46 @@ mod tests {
         assert!(snapshot.active_chunks > 0);
         assert!(snapshot.dirty_chunks > 0);
         assert_eq!(runtime.dirty_chunks().count() as u32, snapshot.dirty_chunks);
+    }
+
+    #[test]
+    fn resize_preserves_content_pause_and_scheduler_partitions() {
+        let mut runtime = small_runtime();
+        runtime.push(WorldCommand::SetVoxel {
+            x: 1,
+            y: 2,
+            z: 3,
+            material: Material::Sand,
+        });
+        runtime.tick_static();
+        runtime.pause();
+        runtime.push(WorldCommand::SetVoxel {
+            x: 4,
+            y: 5,
+            z: 6,
+            material: Material::Wall,
+        });
+
+        runtime
+            .resize_world(WorldConfig::new([24, 16, 16], 8))
+            .expect("resize must succeed");
+
+        assert!(runtime.is_paused());
+        assert_eq!(runtime.world().config().size, [24, 16, 16]);
+        assert_eq!(runtime.world().get(1, 2, 3), Material::Sand);
+        assert_eq!(runtime.world().get(4, 5, 6), Material::Empty);
+        assert_eq!(runtime.pending_commands(), 0);
+        assert_eq!(runtime.world().tick_count(), 1);
+        assert_eq!(
+            runtime.phase_chunks[0].len() + runtime.phase_chunks[1].len(),
+            runtime.world().chunk_count()
+        );
+        assert!(runtime.phase_chunks[0]
+            .iter()
+            .all(|&chunk| runtime.world().chunk_parity(chunk as usize) == Some(0)));
+        assert!(runtime.phase_chunks[1]
+            .iter()
+            .all(|&chunk| runtime.world().chunk_parity(chunk as usize) == Some(1)));
     }
 
     #[test]

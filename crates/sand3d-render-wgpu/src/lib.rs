@@ -12,7 +12,7 @@
 use std::fmt;
 
 use bytemuck::{Pod, Zeroable};
-use sand3d_core::{Material, World};
+use sand3d_core::{Material, World, WorldConfig};
 
 /// Renderer creation and frame errors.
 #[derive(Debug)]
@@ -167,6 +167,7 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     chunk_faces: Vec<Vec<GpuFace>>,
     chunk_generation: Vec<u32>,
+    cached_config: Option<WorldConfig>,
     total_face_count: usize,
 }
 
@@ -366,8 +367,15 @@ impl Renderer {
             depth_view,
             chunk_faces: Vec::new(),
             chunk_generation: Vec::new(),
+            cached_config: None,
             total_face_count: 0,
         })
+    }
+
+    /// GPU device used by the renderer.
+    #[inline]
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -395,12 +403,25 @@ impl Renderer {
         (self.config.width, self.config.height)
     }
 
-    /// Renders the world as instanced visible faces.
-    pub fn render_world(
+    /// Drops the cached chunk geometry so the next frame rebuilds everything.
+    ///
+    /// Call this after replacing the world with one that has the same
+    /// configuration but different content.
+    pub fn invalidate_world_cache(&mut self) {
+        self.cached_config = None;
+    }
+
+    /// Renders the world as instanced visible faces and lets `overlay` draw on
+    /// top of the colour target before the frame is presented.
+    pub fn render_world_with_overlay<F>(
         &mut self,
         world: &World,
         camera: &Camera,
-    ) -> Result<RenderStats, RendererError> {
+        overlay: F,
+    ) -> Result<RenderStats, RendererError>
+    where
+        F: FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+    {
         if self.needs_reconfigure {
             self.surface.configure(&self.device, &self.config);
             self.needs_reconfigure = false;
@@ -481,6 +502,8 @@ impl Renderer {
             }
         }
 
+        overlay(&self.device, &self.queue, &mut encoder, &view);
+
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
 
@@ -492,6 +515,15 @@ impl Renderer {
             face_count: self.total_face_count as u32,
             rebuilt_chunks,
         })
+    }
+
+    /// Renders the world without an overlay pass.
+    pub fn render_world(
+        &mut self,
+        world: &World,
+        camera: &Camera,
+    ) -> Result<RenderStats, RendererError> {
+        self.render_world_with_overlay(world, camera, |_, _, _, _| {})
     }
 
     /// Backward-compatible clear-only render used before the world pass existed.
@@ -554,9 +586,11 @@ impl Renderer {
 
     fn ensure_chunk_cache(&mut self, world: &World) {
         let chunk_count = world.chunk_count();
-        if self.chunk_faces.len() == chunk_count {
+        let config = world.config();
+        if self.cached_config == Some(config) && self.chunk_faces.len() == chunk_count {
             return;
         }
+        self.cached_config = Some(config);
         self.chunk_faces = vec![Vec::new(); chunk_count];
         self.chunk_generation = vec![u32::MAX; chunk_count];
         self.total_face_count = 0;
