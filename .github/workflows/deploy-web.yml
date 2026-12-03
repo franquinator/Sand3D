@@ -51,17 +51,18 @@ jobs:
               <div id="help">
                 <h1>Sand3D - Controles</h1>
                 <ul>
-                  <li><kbd>Clic izq.</kbd>: colocar arena delante de la cámara</li>
-                  <li><kbd>Clic der.</kbd> + arrastrar: orbitar</li>
-                  <li><kbd>Rueda</kbd>: zoom</li>
-                  <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: mover cámara</li>
-                  <li><kbd>Q</kbd>/<kbd>E</kbd>: bajar/subir</li>
-                  <li><kbd>Space</kbd>: soltar arena arriba</li>
-                  <li><kbd>B</kbd>: brush en el centro</li>
+                  <li><kbd>Clic</kbd>: capturar ratón</li>
+                  <li><kbd>Ratón</kbd>: mirar</li>
+                  <li><kbd>Clic izq.</kbd>: eliminar arena</li>
+                  <li><kbd>Clic der.</kbd>: colocar arena</li>
+                  <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: mover</li>
+                  <li><kbd>Space</kbd>/<kbd>Shift</kbd>: subir/bajar</li>
+                  <li><kbd>B</kbd>: arena en el centro</li>
                   <li><kbd>C</kbd>: limpiar</li>
                 </ul>
                 <div class="muted">Requiere WebGPU. FPS en el título de la pestaña.</div>
               </div>
+              <canvas id="canvas"></canvas>
               <script type="module">
                 import init from "./sand3d_web.js";
                 await init();
