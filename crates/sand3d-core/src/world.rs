@@ -208,9 +208,8 @@ impl World {
             return Err(WorldError::AllocationOverflow);
         }
 
-        let chunk_meta = (0..layout.chunk_count())
-            .map(|_| ChunkMeta::new())
-            .collect();
+        let chunk_count = layout.chunk_count();
+        let chunk_meta = (0..chunk_count).map(|_| ChunkMeta::new()).collect();
 
         Ok(Self {
             config,
@@ -479,8 +478,6 @@ impl World {
         let x0 = cx * chunk_size;
         let y0 = cy * chunk_size;
         let z0 = cz * chunk_size;
-        // Rotate the diagonal preference every tick so a pile does not lean
-        // permanently towards +X or +Z.
         let rotation = (self.tick as usize) & 3;
 
         for local_z in 0..chunk_size {
@@ -493,7 +490,6 @@ impl World {
                     if self.front.material(index) != Material::Sand {
                         continue;
                     }
-
                     if y > 0 {
                         let below = index - self.layout.width;
                         if self.front.material(below) == Material::Empty {
@@ -501,7 +497,6 @@ impl World {
                             continue;
                         }
                     }
-
                     if let Some(target) = self.diagonal_target(x, y, z, rotation) {
                         scratch.push(index, target, Material::Sand);
                     }
@@ -570,44 +565,56 @@ impl World {
             }
         }
 
-        // Aggressive fast-path: use simulation/move info instead of rescanning movable sand.
-        // A chunk is active if it had any move source or target in this phase.
-        let mut touched: Vec<u32> = Vec::with_capacity(moves.len() * 2);
+        // Hybrid activation: touched-by-move => active; neighbor of touched => recheck
+        // movable sand in back (fixes freezing). Simulated, not touched, not near touched => sleep.
+        let chunk_count = self.layout.chunk_count();
+        let mut touched_flag = vec![false; chunk_count];
         for intent in &moves {
-            touched.push(self.layout.chunk_index_of_linear(intent.source as usize) as u32);
-            touched.push(self.layout.chunk_index_of_linear(intent.target as usize) as u32);
+            let s = self.layout.chunk_index_of_linear(intent.source as usize);
+            let t = self.layout.chunk_index_of_linear(intent.target as usize);
+            touched_flag[s] = true;
+            touched_flag[t] = true;
         }
-        touched.sort_unstable();
-        touched.dedup();
+        let mut near_touched = vec![false; chunk_count];
+        let max_x = self.layout.chunks_x - 1;
+        let max_y = self.layout.chunks_y - 1;
+        let max_z = (self.layout.depth / self.layout.chunk_size) - 1;
+        for c in 0..chunk_count {
+            if !touched_flag[c] { continue; }
+            near_touched[c] = true;
+            let (cx, cy, cz) = self.layout.chunk_coords(c);
+            if cx > 0 { near_touched[self.layout.chunk_index(cx - 1, cy, cz)] = true; }
+            if cx < max_x { near_touched[self.layout.chunk_index(cx + 1, cy, cz)] = true; }
+            if cy > 0 { near_touched[self.layout.chunk_index(cx, cy - 1, cz)] = true; }
+            if cy < max_y { near_touched[self.layout.chunk_index(cx, cy + 1, cz)] = true; }
+            if cz > 0 { near_touched[self.layout.chunk_index(cx, cy, cz - 1)] = true; }
+            if cz < max_z { near_touched[self.layout.chunk_index(cx, cy, cz + 1)] = true; }
+        }
 
         let mut rescan: Vec<u32> = Vec::new();
         for scratch in scratches {
             rescan.extend_from_slice(scratch.simulated_chunk_ids());
         }
-        rescan.extend_from_slice(&touched);
-        // Expand with 6-neighborhood so neighbors can be put to sleep/woken conservatively.
-        let base_len = rescan.len();
-        for i in 0..base_len {
-            let c = rescan[i] as usize;
-            let (cx, cy, cz) = self.layout.chunk_coords(c);
-            let max_x = self.layout.chunks_x - 1;
-            let max_y = self.layout.chunks_y - 1;
-            let max_z = (self.layout.depth / self.layout.chunk_size) - 1;
-            if cx > 0 { rescan.push(self.layout.chunk_index(cx - 1, cy, cz) as u32); }
-            if cx < max_x { rescan.push(self.layout.chunk_index(cx + 1, cy, cz) as u32); }
-            if cy > 0 { rescan.push(self.layout.chunk_index(cx, cy - 1, cz) as u32); }
-            if cy < max_y { rescan.push(self.layout.chunk_index(cx, cy + 1, cz) as u32); }
-            if cz > 0 { rescan.push(self.layout.chunk_index(cx, cy, cz - 1) as u32); }
-            if cz < max_z { rescan.push(self.layout.chunk_index(cx, cy, cz + 1) as u32); }
+        // Add touched chunks and their neighbors (near_touched already computed).
+        for c in 0..chunk_count {
+            if near_touched[c] { rescan.push(c as u32); }
         }
         rescan.sort_unstable();
         rescan.dedup();
-        for chunk in &rescan {
-            let is_touched = touched.binary_search(chunk).is_ok();
-            if is_touched {
-                self.chunk_meta[*chunk as usize].mark_active();
+
+        for &chunk_u32 in &rescan {
+            let chunk = chunk_u32 as usize;
+            if touched_flag[chunk] {
+                self.chunk_meta[chunk].mark_active();
+            } else if near_touched[chunk] {
+                if self.chunk_has_movable_sand(&self.back, chunk) {
+                    self.chunk_meta[chunk].mark_active();
+                } else {
+                    self.chunk_meta[chunk].clear_active();
+                }
             } else {
-                self.chunk_meta[*chunk as usize].clear_active();
+                // simulated, no moves, no touched neighbor => safe to sleep
+                self.chunk_meta[chunk].clear_active();
             }
         }
 
