@@ -1,0 +1,309 @@
+use super::*;
+
+pub(super) struct App {
+    pub(super) canvas: HtmlCanvasElement,
+    pub(super) renderer: Renderer,
+    pub(super) runtime: SandRuntime,
+    pub(super) camera_pos: glam::Vec3,
+    pub(super) camera_yaw: f32,
+    pub(super) camera_pitch: f32,
+    pub(super) move_fwd: bool,
+    pub(super) move_back: bool,
+    pub(super) move_left: bool,
+    pub(super) move_right: bool,
+    pub(super) move_up: bool,
+    pub(super) move_down: bool,
+    pub(super) last_ms: f64,
+    pub(super) sim_accum_ms: f64,
+    pub(super) tick_count: u64,
+    pub(super) fps_frames: u32,
+    pub(super) fps_last_ms: f64,
+    pub(super) fps: f32,
+    pub(super) brush_radius: u32,
+    pub(super) brush_is_custom: bool,
+    pub(super) custom_brush_radius: u32,
+    pub(super) tick_hz: f32,
+    pub(super) camera_speed: f32,
+    pub(super) look_sensitivity: f32,
+    pub(super) fov_degrees: f32,
+    pub(super) menu_open: bool,
+    pub(super) auto_paused_for_menu: bool,
+    pub(super) uniform_world_size: bool,
+    pub(super) world_size_draft: [u32; 3],
+    pub(super) material_counts: Option<(u64, u64)>,
+    pub(super) egui_ctx: egui::Context,
+    pub(super) egui_renderer: EguiRenderer,
+    pub(super) egui_events: Vec<egui::Event>,
+    pub(super) egui_modifiers: egui::Modifiers,
+    pub(super) pointer_pos: Option<egui::Pos2>,
+    pub(super) pixels_per_point: f32,
+}
+
+impl App {
+    pub(super) fn forward(&self) -> glam::Vec3 {
+        let pitch = self.camera_pitch.clamp(-1.45, 1.45);
+        let cp = pitch.cos();
+        glam::Vec3::new(
+            self.camera_yaw.cos() * cp,
+            pitch.sin(),
+            self.camera_yaw.sin() * cp,
+        )
+        .normalize_or_zero()
+    }
+
+    pub(super) fn update_camera(&mut self, dt: f32) {
+        if self.menu_open {
+            return;
+        }
+        let speed = self.camera_speed * dt;
+        let fwd = self.forward();
+        let flat_fwd = glam::Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+        let right = glam::Vec3::new(-flat_fwd.z, 0.0, flat_fwd.x);
+        let mut delta = glam::Vec3::ZERO;
+        if self.move_fwd {
+            delta += flat_fwd;
+        }
+        if self.move_back {
+            delta -= flat_fwd;
+        }
+        if self.move_right {
+            delta += right;
+        }
+        if self.move_left {
+            delta -= right;
+        }
+        if self.move_up {
+            delta += glam::Vec3::Y;
+        }
+        if self.move_down {
+            delta -= glam::Vec3::Y;
+        }
+        if delta.length_squared() > 0.0 {
+            self.camera_pos += delta.normalize() * speed;
+        }
+    }
+
+    pub(super) fn camera(&self) -> Camera {
+        let eye = self.camera_pos;
+        Camera::look_at(
+            eye,
+            eye + self.forward(),
+            glam::Vec3::Y,
+            self.fov_degrees.to_radians(),
+        )
+    }
+
+    pub(super) fn resize_to_window(&mut self, window: &Window) {
+        let dpr = window.device_pixel_ratio().max(1.0) as f32;
+        self.pixels_per_point = dpr;
+        let width = (window
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1280.0)
+            * dpr as f64) as u32;
+        let height = (window
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(720.0)
+            * dpr as f64) as u32;
+        let width = width.max(1);
+        let height = height.max(1);
+        if self.canvas.width() != width || self.canvas.height() != height {
+            self.canvas.set_width(width);
+            self.canvas.set_height(height);
+            let _ = self
+                .canvas
+                .style()
+                .set_property("width", &format!("{}px", (width as f32 / dpr) as u32));
+            let _ = self
+                .canvas
+                .style()
+                .set_property("height", &format!("{}px", (height as f32 / dpr) as u32));
+            self.renderer.resize(width, height);
+        }
+    }
+
+    pub(super) fn reset_movement(&mut self) {
+        self.move_fwd = false;
+        self.move_back = false;
+        self.move_left = false;
+        self.move_right = false;
+        self.move_up = false;
+        self.move_down = false;
+    }
+
+    pub(super) fn open_menu(&mut self) {
+        if self.menu_open {
+            return;
+        }
+        self.menu_open = true;
+        let _ = document().exit_pointer_lock();
+        self.reset_movement();
+        self.refresh_material_counts();
+        if self.runtime.is_paused() {
+            self.auto_paused_for_menu = false;
+        } else {
+            self.runtime.pause();
+            self.auto_paused_for_menu = true;
+        }
+    }
+
+    pub(super) fn close_menu(&mut self) {
+        if !self.menu_open {
+            return;
+        }
+        self.menu_open = false;
+        if self.auto_paused_for_menu {
+            self.runtime.resume();
+            self.auto_paused_for_menu = false;
+        }
+    }
+
+    pub(super) fn refresh_material_counts(&mut self) {
+        let world = self.runtime.world();
+        self.material_counts = Some((
+            world.count_material(Material::Sand),
+            world.count_material(Material::Wall),
+        ));
+    }
+
+    pub(super) fn clamp_camera_to_world(&mut self, size: [u32; 3]) {
+        let max = |dimension: u32| (dimension as f32 - 1.0).max(1.0);
+        self.camera_pos.x = self.camera_pos.x.clamp(0.0, max(size[0]));
+        self.camera_pos.y = self.camera_pos.y.clamp(0.0, max(size[1]));
+        self.camera_pos.z = self.camera_pos.z.clamp(0.0, max(size[2]));
+    }
+
+    pub(super) fn apply_raycast_brush(&mut self, material: Material) {
+        let origin = self.camera_pos.to_array();
+        let dir = self.forward().to_array();
+        let radius = self.brush_radius;
+        let fallback = {
+            let p = self.camera_pos + self.forward() * 8.0;
+            [p.x, p.y, p.z]
+        };
+        let hit = raycast(self.runtime.world(), origin, dir, REACH);
+        let center = match material {
+            Material::Empty => {
+                hit.map(|h| [h.voxel[0] as i32, h.voxel[1] as i32, h.voxel[2] as i32])
+            }
+            Material::Sand => {
+                hit.and_then(|h| h.previous.map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]))
+            }
+            _ => None,
+        };
+        let center = center.or_else(|| {
+            if material == Material::Sand {
+                let size = self.runtime.world().config().size;
+                Some([
+                    (fallback[0].round() as i32).clamp(1, size[0] as i32 - 2),
+                    (fallback[1].round() as i32).clamp(1, size[1] as i32 - 2),
+                    (fallback[2].round() as i32).clamp(1, size[2] as i32 - 2),
+                ])
+            } else {
+                None
+            }
+        });
+        if let Some(center) = center {
+            self.runtime.push(WorldCommand::Brush {
+                center,
+                radius,
+                material,
+            });
+        }
+    }
+
+    pub(super) fn place_sand_at_center(&mut self) {
+        let radius = self.brush_radius;
+        let size = self.runtime.world().config().size;
+        self.runtime.push(WorldCommand::Brush {
+            center: [
+                (size[0] / 2) as i32,
+                (size[1] / 2) as i32,
+                (size[2] / 2) as i32,
+            ],
+            radius,
+            material: Material::Sand,
+        });
+    }
+
+    pub(super) fn apply_ui_settings(&mut self, settings: UiSettings, paused_before: bool) {
+        self.brush_is_custom = settings.brush_is_custom;
+        self.custom_brush_radius = settings.custom_brush_radius.clamp(1, MAX_WORLD_SIZE);
+        self.brush_radius = if self.brush_is_custom {
+            self.custom_brush_radius
+        } else {
+            settings.brush_radius
+        };
+        self.tick_hz = settings.tick_hz.clamp(1.0, 240.0);
+        self.camera_speed = settings.camera_speed.clamp(1.0, 500.0);
+        self.look_sensitivity = settings.look_sensitivity.clamp(0.0001, 0.02);
+        self.fov_degrees = settings.fov_degrees.clamp(30.0, 110.0);
+        self.uniform_world_size = settings.uniform_size;
+        self.world_size_draft = settings.world_size_draft;
+
+        if settings.paused != paused_before {
+            if settings.paused {
+                self.runtime.pause();
+            } else {
+                self.runtime.resume();
+            }
+            self.auto_paused_for_menu = false;
+        }
+
+        if settings.clear_world {
+            self.runtime.push(WorldCommand::Clear);
+            self.material_counts = Some((0, 0));
+        }
+
+        if settings.apply_resize {
+            let size = [
+                settings.world_size_draft[0].clamp(MIN_WORLD_SIZE, MAX_WORLD_SIZE),
+                settings.world_size_draft[1].clamp(MIN_WORLD_SIZE, MAX_WORLD_SIZE),
+                settings.world_size_draft[2].clamp(MIN_WORLD_SIZE, MAX_WORLD_SIZE),
+            ];
+            let config = WorldConfig::new(size, WORLD_CHUNK_SIZE);
+            if config.validate().is_ok() {
+                match self.runtime.resize_world(config) {
+                    Ok(()) => {
+                        self.world_size_draft = config.size;
+                        self.material_counts = None;
+                        self.clamp_camera_to_world(config.size);
+                        self.renderer.invalidate_world_cache();
+                    }
+                    Err(err) => {
+                        web_sys::console::warn_1(&JsValue::from_str(&format!(
+                            "World resize failed: {err}"
+                        )));
+                    }
+                }
+            }
+        }
+
+        if settings.reload_demo {
+            let config = self.runtime.world().config();
+            match World::with_demo_scene(config) {
+                Ok(world) => {
+                    self.runtime.replace_world(world);
+                    self.material_counts = None;
+                    self.renderer.invalidate_world_cache();
+                }
+                Err(err) => {
+                    web_sys::console::warn_1(&JsValue::from_str(&format!(
+                        "Demo scene rebuild failed: {err}"
+                    )));
+                }
+            }
+        }
+
+        if settings.refresh_stats {
+            self.refresh_material_counts();
+        }
+
+        if settings.close_menu {
+            self.close_menu();
+        }
+    }
+}
