@@ -7,7 +7,7 @@
 
 Sand3D ya tiene el mundo real en memoria (Fase 2), el checkerboard y los
 schedulers (Fase 3), el autómata de arena con outbox determinista (Fase 4), y
-ahora **render instanciado de caras visibles con cámara orbital** (Fase 5):
+ahora **render instanciado de caras visibles con cámara en primera persona** (Fase 5):
 
 - Un mundo headless con doble buffer, SoA, comandos y chunks de 8³.
 - Autómata determinista con gravedad y cuatro diagonales laterales.
@@ -77,7 +77,7 @@ ahora **render instanciado de caras visibles con cámara orbital** (Fase 5):
 - Demo nativa con `winit` 0.30 y WGPU 30.
 - Crea un mundo demo 128³.
 - Avanza la simulación con un acumulador fijo a 60 Hz.
-- Cámara orbital con ratón (arrastrar para orbitar, rueda para zoom).
+- Cámara primera persona con pointer lock: WASD mover, Space subir, Shift bajar, mouse mira, clic izq. rompe, clic der. coloca arena (brush).
 - Renderiza el mundo mediante `Renderer::render_world`.
 - Registra media de tick, chunks simulados y contadores de movimiento cada 120 ticks.
 

@@ -49,7 +49,7 @@ cargo check --workspace --target wasm32-unknown-unknown
 cargo run --release --example scheduler_bench -p sand3d-runtime
 ```
 
-La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La simulación avanza a 60 Hz fijos, independientemente de la frecuencia de refresco; cada 120 ticks registra el coste medio, chunks simulados y movimientos aplicados/bloqueados. El ratón izquierdo/derecho orbita la cámara y la rueda ajusta el zoom.
+La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La simulación avanza a 60 Hz fijos, independientemente de la frecuencia de refresco; cada 120 ticks registra el coste medio, chunks simulados y movimientos aplicados/bloqueados. Controles FPS: clic para capturar mouse, WASD mover, Space subir, Shift bajar, mouse mira, clic izquierdo rompe (brush), clic derecho coloca arena (brush), B spawn demo, C limpiar, Esc libera/cierra.
 
 ## Estructura del workspace
 

@@ -10,15 +10,19 @@ mod native {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use sand3d_core::{Material, WorldCommand, WorldConfig};
+    use sand3d_core::{raycast, Material, WorldCommand, WorldConfig};
     use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
     use sand3d_runtime::SandRuntime;
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
-    use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+    use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
     use winit::keyboard::{KeyCode, PhysicalKey};
-    use winit::window::{Window, WindowId};
+    use winit::window::{CursorGrabMode, Window, WindowId};
+
+    const BRUSH_RADIUS: u32 = 1;
+    const REACH: f32 = 64.0;
+    const LOOK_SENSITIVITY: f32 = 0.0025;
 
     /// Windowed Sand3D demo.
     #[derive(Default)]
@@ -32,12 +36,10 @@ mod native {
         tick_samples: u32,
         last_frame: Option<Instant>,
         simulation_accumulator: Duration,
+        camera_pos: glam::Vec3,
         camera_yaw: f32,
         camera_pitch: f32,
-        camera_distance: f32,
-        camera_target: glam::Vec3,
-        orbiting: bool,
-        last_cursor: Option<(f64, f64)>,
+        cursor_captured: bool,
         move_fwd: bool,
         move_back: bool,
         move_left: bool,
@@ -92,10 +94,9 @@ mod native {
             );
 
             let center = world.size[0] as f32 * 0.5;
-            self.camera_yaw = 0.8;
-            self.camera_pitch = 0.55;
-            self.camera_distance = world.size[0] as f32 * 1.8;
-            self.camera_target = glam::Vec3::splat(center);
+            self.camera_pos = glam::Vec3::new(center, center + 20.0, center + 120.0);
+            self.camera_yaw = -std::f32::consts::FRAC_PI_2;
+            self.camera_pitch = -0.2;
 
             self.window = Some(window);
             self.renderer = Some(renderer);
@@ -105,17 +106,28 @@ mod native {
             Ok(())
         }
 
+        fn forward(&self) -> glam::Vec3 {
+            let pitch = self.camera_pitch.clamp(-1.45, 1.45);
+            let cp = pitch.cos();
+            glam::Vec3::new(
+                self.camera_yaw.cos() * cp,
+                pitch.sin(),
+                self.camera_yaw.sin() * cp,
+            )
+            .normalize_or_zero()
+        }
+
         fn update_camera(&mut self, dt: f32) {
-            let speed = self.camera_distance * 0.6 * dt;
-            let view_fwd = -glam::Vec3::new(self.camera_yaw.cos(), 0.0, self.camera_yaw.sin())
-                .normalize_or_zero();
-            let right = glam::Vec3::new(-view_fwd.z, 0.0, view_fwd.x);
+            let speed = 60.0 * dt;
+            let fwd = self.forward();
+            let flat_fwd = glam::Vec3::new(fwd.x, 0.0, fwd.z).normalize_or_zero();
+            let right = glam::Vec3::new(-flat_fwd.z, 0.0, flat_fwd.x);
             let mut delta = glam::Vec3::ZERO;
             if self.move_fwd {
-                delta += view_fwd;
+                delta += flat_fwd;
             }
             if self.move_back {
-                delta -= view_fwd;
+                delta -= flat_fwd;
             }
             if self.move_right {
                 delta += right;
@@ -130,20 +142,67 @@ mod native {
                 delta -= glam::Vec3::Y;
             }
             if delta.length_squared() > 0.0 {
-                self.camera_target += delta.normalize() * speed;
+                self.camera_pos += delta.normalize() * speed;
             }
         }
 
         fn camera(&self) -> Camera {
-            let pitch = self.camera_pitch.clamp(-1.45, 1.45);
-            let cos_pitch = pitch.cos();
-            let offset = glam::Vec3::new(
-                self.camera_yaw.cos() * cos_pitch,
-                pitch.sin(),
-                self.camera_yaw.sin() * cos_pitch,
-            ) * self.camera_distance;
-            let eye = self.camera_target + offset;
-            Camera::look_at(eye, self.camera_target, glam::Vec3::Y, 55f32.to_radians())
+            let eye = self.camera_pos;
+            Camera::look_at(eye, eye + self.forward(), glam::Vec3::Y, 55f32.to_radians())
+        }
+
+        fn set_cursor_captured(&mut self, captured: bool) {
+            self.cursor_captured = captured;
+            if let Some(window) = &self.window {
+                let _ = window.set_cursor_grab(if captured {
+                    CursorGrabMode::Locked
+                } else {
+                    CursorGrabMode::None
+                })
+                .or_else(|_| {
+                    window.set_cursor_grab(if captured {
+                        CursorGrabMode::Confined
+                    } else {
+                        CursorGrabMode::None
+                    })
+                });
+                window.set_cursor_visible(!captured);
+            }
+        }
+
+        fn apply_raycast_brush(&mut self, material: Material) {
+            let origin = self.camera_pos.to_array();
+            let dir = self.forward().to_array();
+            let fallback = {
+                let p = self.camera_pos + self.forward() * 8.0;
+                [p.x, p.y, p.z]
+            };
+            let Some(runtime) = &mut self.runtime else { return };
+            let hit = raycast(runtime.world(), origin, dir, REACH);
+            let center = match material {
+                Material::Empty => hit.map(|h| [h.voxel[0] as i32, h.voxel[1] as i32, h.voxel[2] as i32]),
+                Material::Sand => hit.and_then(|h| h.previous.map(|p| [p[0] as i32, p[1] as i32, p[2] as i32])),
+                _ => None,
+            };
+            let center = center.or_else(|| {
+                if material == Material::Sand {
+                    let size = runtime.world().config().size;
+                    Some([
+                        (fallback[0].round() as i32).clamp(1, size[0] as i32 - 2),
+                        (fallback[1].round() as i32).clamp(1, size[1] as i32 - 2),
+                        (fallback[2].round() as i32).clamp(1, size[2] as i32 - 2),
+                    ])
+                } else {
+                    None
+                }
+            });
+            if let Some(center) = center {
+                runtime.push(WorldCommand::Brush {
+                    center,
+                    radius: BRUSH_RADIUS,
+                    material,
+                });
+            }
         }
     }
 
@@ -156,6 +215,22 @@ mod native {
             if let Err(err) = self.initialize(event_loop) {
                 log::error!("Failed to initialize Sand3D: {err}");
                 event_loop.exit();
+            }
+        }
+
+        fn device_event(
+            &mut self,
+            _event_loop: &ActiveEventLoop,
+            _device_id: winit::event::DeviceId,
+            event: DeviceEvent,
+        ) {
+            if !self.cursor_captured {
+                return;
+            }
+            if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+                self.camera_yaw += dx as f32 * LOOK_SENSITIVITY;
+                self.camera_pitch =
+                    (self.camera_pitch - dy as f32 * LOOK_SENSITIVITY).clamp(-1.45, 1.45);
             }
         }
 
@@ -185,20 +260,20 @@ mod native {
                 WindowEvent::KeyboardInput { event, .. } => {
                     let pressed = event.state == ElementState::Pressed;
                     match event.physical_key {
-                        PhysicalKey::Code(KeyCode::Escape) if pressed => event_loop.exit(),
-                        PhysicalKey::Code(KeyCode::Space) if pressed => {
-                            if let Some(runtime) = &mut self.runtime {
-                                let size = runtime.world().config().size;
-                                runtime.push(WorldCommand::Brush {
-                                    center: [
-                                        (size[0] / 2) as i32,
-                                        (size[1] as i32 - 8).max(1),
-                                        (size[2] / 2) as i32,
-                                    ],
-                                    radius: 3,
-                                    material: Material::Sand,
-                                });
+                        PhysicalKey::Code(KeyCode::Escape) if pressed => {
+                            if self.cursor_captured {
+                                self.set_cursor_captured(false);
+                            } else {
+                                event_loop.exit();
                             }
+                        }
+                        PhysicalKey::Code(KeyCode::KeyW) => self.move_fwd = pressed,
+                        PhysicalKey::Code(KeyCode::KeyS) => self.move_back = pressed,
+                        PhysicalKey::Code(KeyCode::KeyA) => self.move_left = pressed,
+                        PhysicalKey::Code(KeyCode::KeyD) => self.move_right = pressed,
+                        PhysicalKey::Code(KeyCode::Space) => self.move_up = pressed,
+                        PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => {
+                            self.move_down = pressed
                         }
                         PhysicalKey::Code(KeyCode::KeyB) if pressed => {
                             if let Some(runtime) = &mut self.runtime {
@@ -219,72 +294,26 @@ mod native {
                                 runtime.push(WorldCommand::Clear);
                             }
                         }
-                        PhysicalKey::Code(KeyCode::KeyW) => self.move_fwd = pressed,
-                        PhysicalKey::Code(KeyCode::KeyS) => self.move_back = pressed,
-                        PhysicalKey::Code(KeyCode::KeyA) => self.move_left = pressed,
-                        PhysicalKey::Code(KeyCode::KeyD) => self.move_right = pressed,
-                        PhysicalKey::Code(KeyCode::KeyE) => self.move_up = pressed,
-                        PhysicalKey::Code(KeyCode::KeyQ) => self.move_down = pressed,
                         _ => {}
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
-                    if button == MouseButton::Right {
-                        self.orbiting = state == ElementState::Pressed;
-                        if !self.orbiting {
-                            self.last_cursor = None;
-                        }
+                    if state == ElementState::Pressed && !self.cursor_captured {
+                        self.set_cursor_captured(true);
+                        return;
                     }
-                    if button == MouseButton::Left && state == ElementState::Pressed {
-                        let pitch = self.camera_pitch.clamp(-1.45, 1.45);
-                        let cos_pitch = pitch.cos();
-                        let offset = glam::Vec3::new(
-                            self.camera_yaw.cos() * cos_pitch,
-                            pitch.sin(),
-                            self.camera_yaw.sin() * cos_pitch,
-                        ) * self.camera_distance;
-                        let eye = self.camera_target + offset;
-                        let forward = (self.camera_target - eye).normalize_or_zero();
-                        if let Some(runtime) = &mut self.runtime {
-                            let size = runtime.world().config().size;
-                            let spawn =
-                                ray_world_spawn(eye, forward, size).unwrap_or(glam::Vec3::new(
-                                    size[0] as f32 * 0.5,
-                                    size[1] as f32 * 0.75,
-                                    size[2] as f32 * 0.5,
-                                ));
-                            runtime.push(WorldCommand::Brush {
-                                center: [
-                                    spawn.x.round() as i32,
-                                    spawn.y.round() as i32,
-                                    spawn.z.round() as i32,
-                                ],
-                                radius: 3,
-                                material: Material::Sand,
-                            });
+                    if state == ElementState::Pressed && self.cursor_captured {
+                        match button {
+                            MouseButton::Left => self.apply_raycast_brush(Material::Empty),
+                            MouseButton::Right => self.apply_raycast_brush(Material::Sand),
+                            _ => {}
                         }
                     }
                 }
-                WindowEvent::CursorMoved { position, .. } => {
-                    if self.orbiting {
-                        if let Some((lx, ly)) = self.last_cursor {
-                            let dx = (position.x - lx) as f32;
-                            let dy = (position.y - ly) as f32;
-                            self.camera_yaw -= dx * 0.005;
-                            self.camera_pitch = (self.camera_pitch + dy * 0.005).clamp(-1.45, 1.45);
-                        }
-                        self.last_cursor = Some((position.x, position.y));
-                    } else {
-                        self.last_cursor = Some((position.x, position.y));
+                WindowEvent::Focused(false) => {
+                    if self.cursor_captured {
+                        self.set_cursor_captured(false);
                     }
-                }
-                WindowEvent::MouseWheel { delta, .. } => {
-                    let scroll = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / 120.0,
-                    };
-                    self.camera_distance =
-                        (self.camera_distance * (1.0 - scroll * 0.1)).clamp(32.0, 600.0);
                 }
                 WindowEvent::RedrawRequested => {
                     let now = Instant::now();
@@ -364,54 +393,6 @@ mod native {
                 window.request_redraw();
             }
         }
-    }
-
-    fn ray_world_spawn(eye: glam::Vec3, dir: glam::Vec3, size: [u32; 3]) -> Option<glam::Vec3> {
-        let min = glam::Vec3::ZERO;
-        let max = glam::Vec3::new(size[0] as f32, size[1] as f32, size[2] as f32);
-        let mut tmin = 0.0f32;
-        let mut tmax = f32::INFINITY;
-
-        for axis in 0..3 {
-            let origin = eye[axis];
-            let direction = dir[axis];
-            let min_a = min[axis];
-            let max_a = max[axis];
-            if direction.abs() < 1e-6 {
-                if origin < min_a || origin > max_a {
-                    return None;
-                }
-            } else {
-                let inv_d = 1.0 / direction;
-                let mut t1 = (min_a - origin) * inv_d;
-                let mut t2 = (max_a - origin) * inv_d;
-                if t1 > t2 {
-                    std::mem::swap(&mut t1, &mut t2);
-                }
-                tmin = tmin.max(t1);
-                tmax = tmax.min(t2);
-                if tmin > tmax {
-                    return None;
-                }
-            }
-        }
-
-        let inside = eye.x >= min.x
-            && eye.x <= max.x
-            && eye.y >= min.y
-            && eye.y <= max.y
-            && eye.z >= min.z
-            && eye.z <= max.z;
-        let t = if inside { 8.0 } else { tmin + 4.0 };
-        if t < 0.0 || t > tmax {
-            return None;
-        }
-        let p = eye + dir * t;
-        Some(glam::Vec3::new(
-            p.x.clamp(1.0, max.x - 2.0),
-            p.y.clamp(1.0, max.y - 2.0),
-            p.z.clamp(1.0, max.z - 2.0),
-        ))
     }
 
     /// Runs the native demo until the user closes the window or presses Escape.
