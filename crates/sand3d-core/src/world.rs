@@ -570,19 +570,22 @@ impl World {
             }
         }
 
-        // Active flags must reflect the *back* buffer. Rescan simulated chunks,
-        // move targets/sources, and their neighbors so border changes wake sleepers.
+        // Aggressive fast-path: use simulation/move info instead of rescanning movable sand.
+        // A chunk is active if it had any move source or target in this phase.
+        let mut touched: Vec<u32> = Vec::with_capacity(moves.len() * 2);
+        for intent in &moves {
+            touched.push(self.layout.chunk_index_of_linear(intent.source as usize) as u32);
+            touched.push(self.layout.chunk_index_of_linear(intent.target as usize) as u32);
+        }
+        touched.sort_unstable();
+        touched.dedup();
+
         let mut rescan: Vec<u32> = Vec::new();
         for scratch in scratches {
             rescan.extend_from_slice(scratch.simulated_chunk_ids());
         }
-        for intent in &moves {
-            let s = self.layout.chunk_index_of_linear(intent.source as usize) as u32;
-            let t = self.layout.chunk_index_of_linear(intent.target as usize) as u32;
-            rescan.push(s);
-            rescan.push(t);
-        }
-        // Expand with 6-neighborhood.
+        rescan.extend_from_slice(&touched);
+        // Expand with 6-neighborhood so neighbors can be put to sleep/woken conservatively.
         let base_len = rescan.len();
         for i in 0..base_len {
             let c = rescan[i] as usize;
@@ -590,32 +593,21 @@ impl World {
             let max_x = self.layout.chunks_x - 1;
             let max_y = self.layout.chunks_y - 1;
             let max_z = (self.layout.depth / self.layout.chunk_size) - 1;
-            if cx > 0 {
-                rescan.push(self.layout.chunk_index(cx - 1, cy, cz) as u32);
-            }
-            if cx < max_x {
-                rescan.push(self.layout.chunk_index(cx + 1, cy, cz) as u32);
-            }
-            if cy > 0 {
-                rescan.push(self.layout.chunk_index(cx, cy - 1, cz) as u32);
-            }
-            if cy < max_y {
-                rescan.push(self.layout.chunk_index(cx, cy + 1, cz) as u32);
-            }
-            if cz > 0 {
-                rescan.push(self.layout.chunk_index(cx, cy, cz - 1) as u32);
-            }
-            if cz < max_z {
-                rescan.push(self.layout.chunk_index(cx, cy, cz + 1) as u32);
-            }
+            if cx > 0 { rescan.push(self.layout.chunk_index(cx - 1, cy, cz) as u32); }
+            if cx < max_x { rescan.push(self.layout.chunk_index(cx + 1, cy, cz) as u32); }
+            if cy > 0 { rescan.push(self.layout.chunk_index(cx, cy - 1, cz) as u32); }
+            if cy < max_y { rescan.push(self.layout.chunk_index(cx, cy + 1, cz) as u32); }
+            if cz > 0 { rescan.push(self.layout.chunk_index(cx, cy, cz - 1) as u32); }
+            if cz < max_z { rescan.push(self.layout.chunk_index(cx, cy, cz + 1) as u32); }
         }
         rescan.sort_unstable();
         rescan.dedup();
-        for chunk in rescan {
-            if self.chunk_has_movable_sand(&self.back, chunk as usize) {
-                self.chunk_meta[chunk as usize].mark_active();
+        for chunk in &rescan {
+            let is_touched = touched.binary_search(chunk).is_ok();
+            if is_touched {
+                self.chunk_meta[*chunk as usize].mark_active();
             } else {
-                self.chunk_meta[chunk as usize].clear_active();
+                self.chunk_meta[*chunk as usize].clear_active();
             }
         }
 
