@@ -96,6 +96,7 @@ ahora **render instanciado de caras visibles con cámara en primera persona** (F
 - Avanza la simulación con un acumulador fijo a 60 Hz.
 - Cámara primera persona con pointer lock: WASD mover, Space subir, Shift bajar, mouse mira, clic izq. rompe, clic der. coloca el material activo (brush).
 - `M` alterna modo brocha y modo material; en modo material `1..9` eligen un material registrado y en modo brocha `1..9` ajustan el radio. El título de la ventana muestra modo y material.
+- La escena demo registra un material por cada preset de kernel: arena (polvo), muro (estático), grava (polvo denso), agua (líquido) y humo (gas). Los slots `1..5` siguen el orden de identificador.
 - Renderiza el mundo mediante `Renderer::render_world`.
 - Registra media de tick, chunks simulados y contadores de movimiento cada 120 ticks.
 

@@ -16,8 +16,8 @@
 use core::fmt;
 
 use sand3d_core::{
-    ChunkScratch, Material, MaterialDefinition, MaterialError, MaterialRegistry, TickStats, World,
-    WorldCommand, WorldConfig, WorldError,
+    ChunkScratch, Material, MaterialDefinition, MaterialError, MaterialRegistry, MovementKernel,
+    Rgba8, TickStats, World, WorldCommand, WorldConfig, WorldError,
 };
 
 use crate::command::CommandQueue;
@@ -94,11 +94,16 @@ impl SandRuntime {
     }
 
     /// Creates a demo runtime with an explicit scheduler configuration.
+    ///
+    /// On top of the built-in `Sand` and `Wall`, the demo registers a material
+    /// for every kernel preset the engine supports today: a denser powder, a
+    /// liquid and a gas.
     pub fn with_demo_scene_and_scheduler(
         config: WorldConfig,
         scheduler_config: SchedulerConfig,
     ) -> Result<Self, WorldError> {
-        Self::from_world(World::with_demo_scene(config)?, scheduler_config)
+        let world = World::with_demo_scene_and_materials(config, demo_material_registry())?;
+        Self::from_world(world, scheduler_config)
     }
 
     fn from_world(world: World, scheduler_config: SchedulerConfig) -> Result<Self, WorldError> {
@@ -377,6 +382,45 @@ impl fmt::Debug for SandRuntime {
     }
 }
 
+/// Materials the demo adds on top of the built-in `Sand` and `Wall`.
+///
+/// Together with the built-ins they cover every kernel preset the engine
+/// supports today: static, powder, liquid and gas. `Gravel` is a denser powder,
+/// so it can displace `Sand`; `Water` is lighter and `Smoke` is the lightest.
+fn demo_materials() -> [MaterialDefinition; 3] {
+    [
+        MaterialDefinition::new(
+            "Gravel",
+            Rgba8::new(120, 110, 100, 255),
+            120,
+            MovementKernel::powder(),
+        ),
+        MaterialDefinition::new(
+            "Water",
+            Rgba8::new(40, 80, 220, 255),
+            60,
+            MovementKernel::liquid(),
+        ),
+        MaterialDefinition::new(
+            "Smoke",
+            Rgba8::new(180, 180, 180, 255),
+            20,
+            MovementKernel::gas(),
+        ),
+    ]
+}
+
+/// Registry preloaded with the built-in materials and the demo catalog.
+fn demo_material_registry() -> MaterialRegistry {
+    let mut materials = MaterialRegistry::new();
+    for definition in demo_materials() {
+        materials
+            .create(definition)
+            .expect("demo materials must be valid");
+    }
+    materials
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,6 +635,22 @@ mod tests {
             .expect("material must be created");
 
         assert_eq!(runtime.material_slot(2), Some(water));
+    }
+
+    #[test]
+    fn demo_scene_registers_a_material_for_every_kernel_preset() {
+        let runtime = SandRuntime::with_demo_scene(small_config()).expect("demo runtime");
+        let names: Vec<&str> = (0..)
+            .map_while(|slot| runtime.material_slot(slot))
+            .filter_map(|material| {
+                runtime
+                    .world()
+                    .material_definition(material)
+                    .map(|definition| definition.name.as_str())
+            })
+            .collect();
+
+        assert_eq!(names, ["Sand", "Wall", "Gravel", "Water", "Smoke"]);
     }
 
     #[test]

@@ -49,7 +49,7 @@ cargo check --workspace --target wasm32-unknown-unknown
 cargo run --release --example scheduler_bench -p sand3d-runtime
 ```
 
-La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La simulación avanza a 60 Hz fijos, independientemente de la frecuencia de refresco; cada 120 ticks registra el coste medio, chunks simulados y movimientos aplicados/bloqueados. Controles FPS: clic para capturar mouse, WASD mover, Space subir, Shift bajar, mouse mira, clic izquierdo rompe (brush), clic derecho coloca el material activo, B coloca el material activo en el centro, C limpiar, M alterna brocha/material, `1..9` ajustan el radio en modo brocha o eligen material del registro en modo material, Esc libera/cierra. El título muestra el modo y el material activos.
+La demo abre una ventana de 1280 × 720. `Escape` o cerrar la ventana termina el proceso. La simulación avanza a 60 Hz fijos, independientemente de la frecuencia de refresco; cada 120 ticks registra el coste medio, chunks simulados y movimientos aplicados/bloqueados. Controles FPS: clic para capturar mouse, WASD mover, Space subir, Shift bajar, mouse mira, clic izquierdo rompe (brush), clic derecho coloca el material activo, B coloca el material activo en el centro, C limpiar, M alterna brocha/material, `1..9` ajustan el radio en modo brocha o eligen material del registro en modo material, Esc libera/cierra. El título muestra el modo y el material activos. Materiales demo en modo material: `1` arena, `2` muro, `3` grava, `4` agua, `5` humo.
 
 ## Estructura del workspace
 
