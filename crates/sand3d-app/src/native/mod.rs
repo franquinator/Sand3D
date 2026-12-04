@@ -54,6 +54,9 @@ pub struct Sand3dApp {
     custom_brush_radius: u32,
     edit_mode: EditMode,
     selected_material: Material,
+    selected_hotbar_slot: usize,
+    hotbar_slots: [Option<u8>; 9],
+    inventory: sand3d_ui::inventory::InventoryUiState,
     tick_hz: f32,
     camera_speed: f32,
     look_sensitivity: f32,
@@ -98,6 +101,9 @@ impl Default for Sand3dApp {
             custom_brush_radius: DEFAULT_CUSTOM_BRUSH_RADIUS,
             edit_mode: EditMode::default(),
             selected_material: Material::Sand,
+            selected_hotbar_slot: 0,
+            hotbar_slots: [Some(Material::Sand.as_u8()), Some(Material::Wall.as_u8()), None, None, None, None, None, None, None],
+            inventory: sand3d_ui::inventory::InventoryUiState::default(),
             tick_hz: DEFAULT_TICK_HZ,
             camera_speed: DEFAULT_CAMERA_SPEED,
             look_sensitivity: DEFAULT_LOOK_SENSITIVITY,
@@ -300,6 +306,37 @@ impl Sand3dApp {
         }
     }
 
+    fn open_inventory(&mut self) {
+        if self.inventory.open {
+            return;
+        }
+        self.inventory.open = true;
+        self.set_cursor_captured(false);
+        self.reset_movement();
+        self.ensure_hotbar_defaults();
+        if let Some(runtime) = &mut self.runtime {
+            if runtime.is_paused() {
+                self.auto_paused_for_menu = false;
+            } else {
+                runtime.pause();
+                self.auto_paused_for_menu = true;
+            }
+        }
+    }
+
+    fn close_inventory(&mut self) {
+        if !self.inventory.open {
+            return;
+        }
+        self.inventory.open = false;
+        if self.auto_paused_for_menu && !self.menu_open {
+            if let Some(runtime) = &mut self.runtime {
+                runtime.resume();
+            }
+            self.auto_paused_for_menu = false;
+        }
+    }
+
     fn refresh_material_counts(&mut self) {
         if let Some(runtime) = &self.runtime {
             let world = runtime.world();
@@ -373,11 +410,46 @@ impl Sand3dApp {
         }
     }
 
-    /// Selects the material shown at a zero-based display slot in the hotbar.
+    fn material_entries(&self) -> Vec<sand3d_ui::inventory::MaterialEntry> {
+        let Some(runtime) = &self.runtime else {
+            return Vec::new();
+        };
+        runtime
+            .materials()
+            .iter()
+            .filter(|(material, _)| !material.is_empty())
+            .map(|(material, def)| sand3d_ui::inventory::MaterialEntry {
+                id: material.as_u8(),
+                name: def.name.clone(),
+                color: [def.color.r, def.color.g, def.color.b, def.color.a],
+                density: def.density,
+                is_builtin: material.is_builtin(),
+                kernel: *def.kernel.cells(),
+            })
+            .collect()
+    }
+
+    fn ensure_hotbar_defaults(&mut self) {
+        if self.hotbar_slots.iter().any(|s| s.is_some()) {
+            return;
+        }
+        let entries = self.material_entries();
+        for (i, entry) in entries.into_iter().take(9).enumerate() {
+            self.hotbar_slots[i] = Some(entry.id);
+        }
+    }
+
+    fn selected_material_from_hotbar(&mut self) {
+        if let Some(Some(id)) = self.hotbar_slots.get(self.selected_hotbar_slot) {
+            self.selected_material = Material::from_u8(*id);
+        }
+    }
+
+    /// Selects a hotbar slot by index.
     fn select_material_slot(&mut self, display_slot: usize) {
-        let slots = self.material_slots();
-        if let Some(slot) = slots.get(display_slot) {
-            self.selected_material = Material::from_u8(slot.material_id);
+        if display_slot < 9 {
+            self.selected_hotbar_slot = display_slot;
+            self.selected_material_from_hotbar();
         }
     }
 
@@ -389,34 +461,84 @@ impl Sand3dApp {
             .unwrap_or("?")
     }
 
-    fn material_slots(&self) -> Vec<MaterialSlot> {
-        let Some(runtime) = &self.runtime else {
-            return Vec::new();
-        };
-        let mut slots = Vec::new();
-        let mut index = 0;
-        while let Some(material) = runtime.material_slot(index) {
-            if material == Material::Empty {
-                index += 1;
-                continue;
-            }
-            if let Some(def) = runtime.world().material_definition(material) {
-                slots.push(MaterialSlot {
-                    material_id: material.as_u8(),
-                    label: def.name.clone(),
-                    color: [def.color.r, def.color.g, def.color.b, def.color.a],
-                });
-            }
-            index += 1;
+    fn kernel_from_cells(cells: [u8; 27]) -> sand3d_core::MovementKernel {
+        let mut kernel = sand3d_core::MovementKernel::default();
+        for (index, &priority) in cells.iter().enumerate() {
+            if priority == 0 { continue; }
+            let (dx, dy, dz) = sand3d_core::MovementKernel::coords_of(index);
+            kernel.set_priority(dx, dy, dz, priority);
         }
-        slots
+        kernel
     }
 
-    fn selected_material_slot_index(&self, slots: &[MaterialSlot]) -> usize {
-        slots
-            .iter()
-            .position(|slot| slot.material_id == self.selected_material.as_u8())
-            .unwrap_or(0)
+    fn apply_inventory_actions(&mut self, actions: sand3d_ui::inventory::InventoryActions) {
+        if let Some(id) = actions.select_material {
+            self.selected_material = Material::from_u8(id);
+            if let Some((slot, _)) = self.hotbar_slots.iter().enumerate().find(|(_, s)| **s == Some(id)) {
+                self.selected_hotbar_slot = slot;
+            }
+        }
+        if let Some((slot, id)) = actions.assign_hotbar {
+            if slot < 9 {
+                self.hotbar_slots[slot] = Some(id);
+                self.selected_hotbar_slot = slot;
+                self.selected_material = Material::from_u8(id);
+            }
+        }
+        if let Some(draft) = actions.create_material {
+            if let Some(runtime) = &mut self.runtime {
+                let def = sand3d_core::MaterialDefinition::new(
+                    draft.name,
+                    sand3d_core::material::Rgba8::new(draft.color[0], draft.color[1], draft.color[2], draft.color[3]),
+                    draft.density,
+                    Self::kernel_from_cells(draft.kernel),
+                );
+                match runtime.create_material(def) {
+                    Ok(mat) => {
+                        self.inventory.status = Some(format!("Material creado: #{}", mat.as_u8()));
+                        self.selected_material = mat;
+                        // put in first empty hotbar slot
+                        if let Some(slot) = self.hotbar_slots.iter().position(|s| s.is_none()) {
+                            self.hotbar_slots[slot] = Some(mat.as_u8());
+                            self.selected_hotbar_slot = slot;
+                        }
+                    }
+                    Err(err) => { self.inventory.status = Some(format!("Error: {err}")); }
+                }
+            }
+        }
+        if let Some((id, draft)) = actions.update_material {
+            if let Some(runtime) = &mut self.runtime {
+                let def = sand3d_core::MaterialDefinition::new(
+                    draft.name,
+                    sand3d_core::material::Rgba8::new(draft.color[0], draft.color[1], draft.color[2], draft.color[3]),
+                    draft.density,
+                    Self::kernel_from_cells(draft.kernel),
+                );
+                match runtime.update_material(Material::from_u8(id), def) {
+                    Ok(()) => { self.inventory.status = Some("Material actualizado".to_owned()); }
+                    Err(err) => { self.inventory.status = Some(format!("Error: {err}")); }
+                }
+            }
+        }
+        if let Some(id) = actions.delete_material {
+            if let Some(runtime) = &mut self.runtime {
+                match runtime.remove_material(Material::from_u8(id)) {
+                    Ok(()) => {
+                        for slot in &mut self.hotbar_slots {
+                            if *slot == Some(id) { *slot = None; }
+                        }
+                        if self.selected_material.as_u8() == id {
+                            self.selected_material = Material::Sand;
+                            self.selected_hotbar_slot = 0;
+                        }
+                        self.inventory.status = Some("Material eliminado".to_owned());
+                        self.inventory.view = sand3d_ui::inventory::InventoryView::Grid;
+                    }
+                    Err(err) => { self.inventory.status = Some(format!("Error: {err}")); }
+                }
+            }
+        }
     }
 
     fn redraw(&mut self) {
@@ -484,17 +606,17 @@ impl Sand3dApp {
             egui::RawInput::default()
         };
 
-        let material_slots = self.material_slots();
-        let selected_material_slot = self.selected_material_slot_index(&material_slots);
+        self.ensure_hotbar_defaults();
+        self.selected_material_from_hotbar();
+        let entries = self.material_entries();
         let selected_name = self.selected_material_name().to_owned();
-
         let mut settings = UiSettings {
             menu_open: self.menu_open,
             brush_radius: self.brush_radius,
             brush_is_custom: self.brush_is_custom,
             custom_brush_radius: self.custom_brush_radius,
             edit_mode: self.edit_mode,
-            selected_material_slot,
+            selected_material_slot: self.selected_hotbar_slot,
             tick_hz: self.tick_hz,
             camera_speed: self.camera_speed,
             look_sensitivity: self.look_sensitivity,
@@ -517,16 +639,34 @@ impl Sand3dApp {
             materials: self.material_counts,
         };
 
+        let mut inventory_state = self.inventory.clone();
+        let mut hotbar_slots = self.hotbar_slots;
+        let mut hotbar_actions = sand3d_ui::inventory::InventoryActions::default();
+        let mut inventory_actions = sand3d_ui::inventory::InventoryActions::default();
         let ctx = self.egui_ctx.clone();
         let full_output = ctx.run_pass(raw_input, |ctx| {
             draw_hud(ctx, &stats, &settings, &selected_name);
-            draw_hotbar(ctx, &mut settings, &material_slots);
+            hotbar_actions = draw_hotbar(ctx, &mut settings, &mut hotbar_slots, &entries);
             if settings.menu_open {
                 draw_menu(ctx, &mut settings, &stats);
             }
+            if inventory_state.open {
+                inventory_actions = sand3d_ui::inventory::draw_inventory_window(
+                    ctx,
+                    &mut inventory_state,
+                    &entries,
+                    &mut hotbar_slots,
+                    &mut settings.selected_material_slot,
+                );
+            }
         });
 
+        self.inventory = inventory_state;
+        self.hotbar_slots = hotbar_slots;
+        self.selected_hotbar_slot = settings.selected_material_slot;
         self.apply_ui_settings(settings, paused);
+        self.apply_inventory_actions(hotbar_actions);
+        self.apply_inventory_actions(inventory_actions);
 
         let egui::FullOutput {
             platform_output,
@@ -782,10 +922,10 @@ impl ApplicationHandler for Sand3dApp {
                 if event.state == ElementState::Pressed
                     && matches!(
                         event.physical_key,
-                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyI)
+                        PhysicalKey::Code(KeyCode::Escape | KeyCode::KeyI | KeyCode::KeyE)
                     )
         );
-        if self.menu_open && egui_response.consumed && !menu_shortcut {
+        if (self.menu_open || self.inventory.open) && egui_response.consumed && !menu_shortcut {
             return;
         }
 
@@ -798,6 +938,8 @@ impl ApplicationHandler for Sand3dApp {
                         PhysicalKey::Code(KeyCode::Escape) => {
                             if self.menu_open {
                                 self.close_menu();
+                            } else if self.inventory.open {
+                                self.close_inventory();
                             } else if self.cursor_captured {
                                 self.set_cursor_captured(false);
                             } else {
@@ -809,7 +951,19 @@ impl ApplicationHandler for Sand3dApp {
                             if self.menu_open {
                                 self.close_menu();
                             } else {
+                                self.inventory.open = false;
                                 self.open_menu();
+                            }
+                            return;
+                        }
+                        PhysicalKey::Code(KeyCode::KeyE) => {
+                            if self.inventory.open {
+                                self.close_inventory();
+                            } else {
+                                if self.menu_open {
+                                    self.close_menu();
+                                }
+                                self.open_inventory();
                             }
                             return;
                         }
@@ -817,7 +971,7 @@ impl ApplicationHandler for Sand3dApp {
                     }
                 }
 
-                if self.menu_open {
+                if self.menu_open || self.inventory.open {
                     return;
                 }
 
@@ -861,7 +1015,7 @@ impl ApplicationHandler for Sand3dApp {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.menu_open {
+                if self.menu_open || self.inventory.open {
                     return;
                 }
                 let amount = match delta {
@@ -872,10 +1026,15 @@ impl ApplicationHandler for Sand3dApp {
                     return;
                 }
                 let forward = amount > 0.0;
-                let slots = self.material_slots();
-                let current = self.selected_material_slot_index(&slots);
-                let next = cycle_slot(current, slots.len(), forward);
-                self.select_material_slot(next);
+                let mut next = self.selected_hotbar_slot;
+                for _ in 0..9 {
+                    next = if forward { (next + 1) % 9 } else if next == 0 { 8 } else { next - 1 };
+                    if self.hotbar_slots[next].is_some() {
+                        self.selected_hotbar_slot = next;
+                        self.selected_material_from_hotbar();
+                        break;
+                    }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if self.menu_open {

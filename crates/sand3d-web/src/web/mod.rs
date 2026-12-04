@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+﻿use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
@@ -6,7 +6,7 @@ use sand3d_core::{Material, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
-    cycle_slot, draw_hotbar, draw_hud, draw_menu, material_slot_for_digit, EditMode, MaterialSlot,
+    draw_hotbar, draw_hud, draw_menu, material_slot_for_digit, EditMode,
     UiSettings, UiStats, DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
     DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, WORLD_CHUNK_SIZE,
 };
@@ -116,6 +116,9 @@ async fn run_async() -> Result<(), JsValue> {
         custom_brush_radius: DEFAULT_CUSTOM_BRUSH_RADIUS,
         edit_mode: EditMode::default(),
         selected_material: Material::Sand,
+        selected_hotbar_slot: 0,
+        hotbar_slots: [Some(Material::Sand.as_u8()), Some(Material::Wall.as_u8()), None, None, None, None, None, None, None],
+        inventory: sand3d_ui::inventory::InventoryUiState::default(),
         tick_hz: DEFAULT_TICK_HZ,
         camera_speed: DEFAULT_CAMERA_SPEED,
         look_sensitivity: DEFAULT_LOOK_SENSITIVITY,
@@ -188,8 +191,9 @@ async fn run_async() -> Result<(), JsValue> {
                 ..Default::default()
             };
 
-            let material_slots = app.material_slots();
-            let selected_material_slot = app.selected_material_slot_index(&material_slots);
+            app.ensure_hotbar_defaults();
+            app.selected_material_from_hotbar();
+            let entries = app.material_entries();
             let selected_name = app.selected_material_name().to_owned();
 
             let mut settings = UiSettings {
@@ -198,7 +202,7 @@ async fn run_async() -> Result<(), JsValue> {
                 brush_is_custom: app.brush_is_custom,
                 custom_brush_radius: app.custom_brush_radius,
                 edit_mode: app.edit_mode,
-                selected_material_slot,
+                selected_material_slot: app.selected_hotbar_slot,
                 tick_hz: app.tick_hz,
                 camera_speed: app.camera_speed,
                 look_sensitivity: app.look_sensitivity,
@@ -221,17 +225,39 @@ async fn run_async() -> Result<(), JsValue> {
                 materials: app.material_counts,
             };
 
+            let mut inventory_state = app.inventory.clone();
+            let mut hotbar_slots = app.hotbar_slots;
+            let mut hotbar_actions = sand3d_ui::inventory::InventoryActions::default();
+            let mut inventory_actions = sand3d_ui::inventory::InventoryActions::default();
             let ctx = app.egui_ctx.clone();
             ctx.set_pixels_per_point(app.pixels_per_point);
             let full_output = ctx.run_pass(raw_input, |ctx| {
                 draw_hud(ctx, &stats, &settings, &selected_name);
-                draw_hotbar(ctx, &mut settings, &material_slots);
+                hotbar_actions = draw_hotbar(ctx, &mut settings, &mut hotbar_slots, &entries);
                 if settings.menu_open {
                     draw_menu(ctx, &mut settings, &stats);
                 }
+                if inventory_state.open {
+                    inventory_actions = sand3d_ui::inventory::draw_inventory_window(
+                        ctx,
+                        &mut inventory_state,
+                        &entries,
+                        &mut hotbar_slots,
+                        &mut settings.selected_material_slot,
+                    );
+                }
             });
 
+            app.inventory = inventory_state;
+            app.hotbar_slots = hotbar_slots;
+            app.selected_hotbar_slot = settings.selected_material_slot;
             app.apply_ui_settings(settings, paused);
+            app.apply_inventory_actions(hotbar_actions);
+            app.apply_inventory_actions(inventory_actions);
+            if !app.inventory.open && !app.menu_open && app.auto_paused_for_menu {
+                app.runtime.resume();
+                app.auto_paused_for_menu = false;
+            }
 
             let egui::FullOutput {
                 platform_output: _,

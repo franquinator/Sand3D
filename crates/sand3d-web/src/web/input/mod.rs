@@ -1,4 +1,4 @@
-use super::*;
+﻿use super::*;
 
 mod mapping;
 use mapping::{
@@ -49,7 +49,7 @@ pub(super) fn install_input_handlers(
             let button = egui_pointer_button(e.button());
             let modifiers = app.egui_modifiers;
 
-            if app.menu_open {
+            if app.menu_open || app.inventory.open {
                 if let Some(button) = button {
                     app.egui_events.push(egui::Event::PointerButton {
                         pos,
@@ -88,7 +88,7 @@ pub(super) fn install_input_handlers(
             let mut app = app.borrow_mut();
             let pos = canvas_pos(&canvas, &e, app.pixels_per_point);
             app.pointer_pos = Some(pos);
-            if app.menu_open {
+            if app.menu_open || app.inventory.open {
                 if let Some(button) = egui_pointer_button(e.button()) {
                     let modifiers = app.egui_modifiers;
                     app.egui_events.push(egui::Event::PointerButton {
@@ -111,7 +111,7 @@ pub(super) fn install_input_handlers(
         let on_mouse_move = Closure::<dyn FnMut(MouseEvent)>::new(move |e: MouseEvent| {
             let mut app = app.borrow_mut();
             let pos = canvas_pos(&canvas, &e, app.pixels_per_point);
-            if is_pointer_locked(&canvas) && !app.menu_open {
+            if is_pointer_locked(&canvas) && !app.menu_open && !app.inventory.open {
                 app.camera_yaw += e.movement_x() as f32 * app.look_sensitivity;
                 app.camera_pitch = (app.camera_pitch
                     - e.movement_y() as f32 * app.look_sensitivity)
@@ -149,16 +149,21 @@ pub(super) fn install_input_handlers(
                 source: egui::MouseWheelSource::Wheel,
                 modifiers,
             });
-            if app.menu_open {
+            if app.menu_open || app.inventory.open {
                 e.prevent_default();
             } else {
                 let raw = e.delta_y() as f32;
                 if raw.abs() > f32::EPSILON {
                     let forward = raw < 0.0;
-                    let slots = app.material_slots();
-                    let current = app.selected_material_slot_index(&slots);
-                    let next = cycle_slot(current, slots.len(), forward);
-                    app.select_material_slot(next);
+                    let mut next = app.selected_hotbar_slot;
+                    for _ in 0..9 {
+                        next = if forward { (next + 1) % 9 } else if next == 0 { 8 } else { next - 1 };
+                        if app.hotbar_slots[next].is_some() {
+                            app.selected_hotbar_slot = next;
+                            app.selected_material_from_hotbar();
+                            break;
+                        }
+                    }
                 }
                 e.prevent_default();
             }
@@ -202,6 +207,8 @@ pub(super) fn install_input_handlers(
                     "Escape" => {
                         if app.menu_open {
                             app.close_menu();
+                        } else if app.inventory.open {
+                            app.close_inventory();
                         } else if is_pointer_locked(&canvas) {
                             if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
                                 let _ = doc.exit_pointer_lock();
@@ -214,7 +221,18 @@ pub(super) fn install_input_handlers(
                         if app.menu_open {
                             app.close_menu();
                         } else {
+                            if app.inventory.open { app.close_inventory(); }
                             app.open_menu();
+                        }
+                        e.prevent_default();
+                        return;
+                    }
+                    "KeyE" => {
+                        if app.inventory.open {
+                            app.close_inventory();
+                        } else {
+                            if app.menu_open { app.close_menu(); }
+                            app.open_inventory();
                         }
                         e.prevent_default();
                         return;
@@ -223,7 +241,7 @@ pub(super) fn install_input_handlers(
                 }
             }
 
-            if app.menu_open {
+            if app.menu_open || app.inventory.open {
                 return;
             }
 

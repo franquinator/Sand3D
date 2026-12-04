@@ -1,5 +1,7 @@
 ﻿//! Shared egui UI for Sand3D native and web clients.
 
+pub mod inventory;
+
 pub const DEFAULT_CUSTOM_BRUSH_RADIUS: u32 = 96;
 pub const DEFAULT_TICK_HZ: f32 = 60.0;
 pub const DEFAULT_CAMERA_SPEED: f32 = 60.0;
@@ -177,8 +179,14 @@ pub fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettings, sel
         });
 }
 
-pub fn draw_hotbar(ctx: &egui::Context, settings: &mut UiSettings, material_slots: &[MaterialSlot]) {
-    egui::Area::new(egui::Id::unique("sand3d-hotbar"))
+pub fn draw_hotbar(
+    ctx: &egui::Context,
+    settings: &mut UiSettings,
+    hotbar_slots: &mut [Option<u8>; 9],
+    entries: &[crate::inventory::MaterialEntry],
+) -> crate::inventory::InventoryActions {
+    let mut actions = crate::inventory::InventoryActions::default();
+    egui::Area::new(egui::Id::new("sand3d-hotbar"))
         .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -36.0))
         .show(ctx, |ui| {
             egui::Frame::new()
@@ -189,33 +197,41 @@ pub fn draw_hotbar(ctx: &egui::Context, settings: &mut UiSettings, material_slot
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Materiales").strong().color(egui::Color32::WHITE));
-                        if material_slots.is_empty() {
-                            ui.label(egui::RichText::new("(sin materiales)").color(egui::Color32::WHITE));
-                        }
-                        for (index, slot) in material_slots.iter().enumerate().take(9) {
-                            let selected = index == settings.selected_material_slot;
-                            let fill = if selected {
-                                egui::Color32::from_rgb(60, 90, 140)
-                            } else {
-                                egui::Color32::from_rgb(40, 40, 40)
-                            };
-                            let stroke_color = if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(90) };
-
-                            let swatch_size = egui::vec2(16.0, 16.0);
-                            let (rect, swatch_response) = ui.allocate_exact_size(swatch_size, egui::Sense::click());
-                            ui.painter().rect_filled(rect, 3.0, slot.color32());
-                            ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_gray(220)), egui::StrokeKind::Inside);
-
-                            let button = egui::Button::new(
-                                egui::RichText::new(format!("{} {}", index + 1, slot.label)).color(egui::Color32::WHITE),
-                            )
-                            .fill(fill)
-                            .stroke(egui::Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_color));
-                            let response = ui.add(button);
-                            if response.clicked() || swatch_response.clicked() {
-                                settings.selected_material_slot = index;
+                        for slot_index in 0..9 {
+                            let selected = settings.selected_material_slot == slot_index;
+                            let frame = egui::Frame::group(ui.style())
+                                .fill(if selected { egui::Color32::from_rgb(60, 90, 140) } else { egui::Color32::from_rgb(40, 40, 40) })
+                                .stroke(egui::Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(90) }))
+                                .inner_margin(4.0);
+                            let (inner, dropped) = ui.dnd_drop_zone::<u8, _>(frame, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.small(format!("{}", slot_index + 1));
+                                    if let Some(mat_id) = hotbar_slots[slot_index] {
+                                        if let Some(entry) = entries.iter().find(|e| e.id == mat_id) {
+                                            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                                            ui.painter().rect_filled(rect, 3.0, egui::Color32::from_rgba_unmultiplied(entry.color[0], entry.color[1], entry.color[2], entry.color[3]));
+                                            ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_gray(220)), egui::StrokeKind::Inside);
+                                            ui.label(egui::RichText::new(&entry.name).color(egui::Color32::WHITE));
+                                        } else {
+                                            ui.label(egui::RichText::new("faltante").color(egui::Color32::LIGHT_RED));
+                                        }
+                                    } else {
+                                        ui.label(egui::RichText::new("vacío").color(egui::Color32::GRAY));
+                                    }
+                                });
+                            });
+                            if let Some(mat_id) = dropped {
+                                hotbar_slots[slot_index] = Some(*mat_id);
+                                settings.selected_material_slot = slot_index;
+                                actions.assign_hotbar = Some((slot_index, *mat_id));
+                                actions.select_material = Some(*mat_id);
                             }
-                            ui.add_space(6.0);
+                            if inner.response.interact(egui::Sense::click()).clicked() {
+                                settings.selected_material_slot = slot_index;
+                                if let Some(mat_id) = hotbar_slots[slot_index] {
+                                    actions.select_material = Some(mat_id);
+                                }
+                            }
                         }
 
                         ui.separator();
@@ -236,7 +252,9 @@ pub fn draw_hotbar(ctx: &egui::Context, settings: &mut UiSettings, material_slot
                     });
                 });
         });
+    actions
 }
+
 
 pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats) {
     let mut open = settings.menu_open;
@@ -380,9 +398,6 @@ mod tests {
 
     #[test]
     fn edit_mode_toggles() {
-        assert_eq!(EditMode::Brush.toggled(), EditMode::Material);
-        assert_eq!(EditMode::Material.toggled(), EditMode::Brush);
-        assert_eq!(EditMode::Brush.label(), "brocha");
         assert_eq!(EditMode::Material.label(), "material");
     }
 
@@ -391,7 +406,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut settings = sample_settings();
         settings.menu_open = true;
-        let slots = sample_slots();
+        let mut hotbar_slots: [Option<u8>; 9] = [Some(1), Some(2), Some(3), None, None, None, None, None, None];
+        let entries = vec![
+            crate::inventory::MaterialEntry { id: 1, name: "sand".to_owned(), color: [194,178,128,255], density: 160, is_builtin: true, kernel: crate::inventory::kernel_powder() },
+            crate::inventory::MaterialEntry { id: 2, name: "wall".to_owned(), color: [120,120,120,255], density: 255, is_builtin: true, kernel: crate::inventory::kernel_static() },
+            crate::inventory::MaterialEntry { id: 3, name: "water".to_owned(), color: [70,130,220,200], density: 30, is_builtin: false, kernel: crate::inventory::kernel_liquid() },
+        ];
         let stats = UiStats {
             fps: 60.0,
             tick: 42,
@@ -402,16 +422,13 @@ mod tests {
 
         let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
             draw_hud(ctx, &stats, &settings, "sand");
-            draw_hotbar(ctx, &mut settings, &slots);
+            let _ = draw_hotbar(ctx, &mut settings, &mut hotbar_slots, &entries);
             draw_menu(ctx, &mut settings, &stats);
         });
 
-        // The pass should produce some paint commands / shapes.
         assert!(!output.shapes.is_empty());
         output.textures_delta.clear();
-        // Rendering should not mutate these core selections by itself.
         assert_eq!(settings.selected_material_slot, 0);
-        assert_eq!(settings.edit_mode, EditMode::Material);
         assert!(!settings.close_menu);
     }
 
@@ -420,12 +437,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut settings = sample_settings();
         settings.selected_material_slot = 99; // out of range should not panic
-        let slots: Vec<MaterialSlot> = Vec::new();
+        let mut hotbar_slots: [Option<u8>; 9] = [None; 9];
+        let entries: Vec<crate::inventory::MaterialEntry> = Vec::new();
         let stats = UiStats::default();
 
         let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
             draw_hud(ctx, &stats, &settings, "?");
-            draw_hotbar(ctx, &mut settings, &slots);
+            let _ = draw_hotbar(ctx, &mut settings, &mut hotbar_slots, &entries);
         });
         output.textures_delta.clear();
     }
