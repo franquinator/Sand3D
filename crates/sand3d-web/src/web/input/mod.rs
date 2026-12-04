@@ -2,8 +2,7 @@ use super::*;
 
 mod mapping;
 use mapping::{
-    brush_radius_for_code, canvas_pos, digit_for_code, egui_key, egui_pointer_button,
-    update_modifiers,
+    canvas_pos, digit_for_code, egui_key, egui_pointer_button, update_modifiers,
 };
 
 pub(super) fn is_pointer_locked(canvas: &HtmlCanvasElement) -> bool {
@@ -152,6 +151,16 @@ pub(super) fn install_input_handlers(
             });
             if app.menu_open {
                 e.prevent_default();
+            } else {
+                let raw = e.delta_y() as f32;
+                if raw.abs() > f32::EPSILON {
+                    let forward = raw < 0.0;
+                    let slots = app.material_slots();
+                    let current = app.selected_material_slot_index(&slots);
+                    let next = cycle_slot(current, slots.len(), forward);
+                    app.select_material_slot(next);
+                }
+                e.prevent_default();
             }
         });
         canvas.add_event_listener_with_callback("wheel", on_wheel.as_ref().unchecked_ref())?;
@@ -228,23 +237,23 @@ pub(super) fn install_input_handlers(
                     app.move_up = true;
                 }
                 "ShiftLeft" | "ShiftRight" => app.move_down = true,
-                "KeyM" if pressed => app.edit_mode = app.edit_mode.toggled(),
                 "KeyB" if pressed => app.place_selected_at_center(),
                 "KeyC" if pressed => {
                     app.runtime.push(WorldCommand::Clear);
                     app.material_counts = Some((0, 0));
                 }
                 code if pressed => {
-                    if app.edit_mode == EditMode::Material {
-                        if let Some(slot) = digit_for_code(code).and_then(material_slot_for_digit) {
-                            app.select_material_slot(slot);
-                        }
-                    } else if let Some(radius) = brush_radius_for_code(code) {
-                        app.brush_radius = radius;
-                        app.brush_is_custom = false;
-                    } else if matches!(code, "Digit0" | "Numpad0") {
+                    if matches!(code, "Digit0" | "Numpad0") {
                         app.brush_radius = app.custom_brush_radius;
                         app.brush_is_custom = true;
+                    } else if matches!(code, "NumpadAdd" | "Equal" | "BracketRight") {
+                        app.brush_radius = sand3d_ui::next_brush_radius(app.brush_radius);
+                        app.brush_is_custom = false;
+                    } else if matches!(code, "NumpadSubtract" | "Minus" | "Slash") {
+                        app.brush_radius = sand3d_ui::prev_brush_radius(app.brush_radius);
+                        app.brush_is_custom = false;
+                    } else if let Some(slot) = digit_for_code(code).and_then(material_slot_for_digit) {
+                        app.select_material_slot(slot);
                     }
                 }
                 _ => {}

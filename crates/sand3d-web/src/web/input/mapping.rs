@@ -1,4 +1,4 @@
-use super::super::*;
+﻿use super::super::*;
 
 pub(super) fn canvas_pos(
     canvas: &HtmlCanvasElement,
@@ -118,6 +118,3 @@ pub(super) fn digit_for_code(code: &str) -> Option<u32> {
     })
 }
 
-pub(super) fn brush_radius_for_code(code: &str) -> Option<u32> {
-    brush_radius_for_digit(digit_for_code(code)?)
-}

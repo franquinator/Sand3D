@@ -229,10 +229,11 @@ impl App {
         });
     }
 
-    /// Selects the material stored in a zero-based slot, in identifier order.
-    pub(super) fn select_material_slot(&mut self, slot: usize) {
-        if let Some(material) = self.runtime.material_slot(slot) {
-            self.selected_material = material;
+    /// Selects the material shown at a zero-based display slot in the hotbar.
+    pub(super) fn select_material_slot(&mut self, display_slot: usize) {
+        let slots = self.material_slots();
+        if let Some(slot) = slots.get(display_slot) {
+            self.selected_material = Material::from_u8(slot.material_id);
         }
     }
 
@@ -244,6 +245,33 @@ impl App {
             .unwrap_or("?")
     }
 
+    pub(super) fn material_slots(&self) -> Vec<MaterialSlot> {
+        let mut slots = Vec::new();
+        let mut index = 0;
+        while let Some(material) = self.runtime.material_slot(index) {
+            if material == Material::Empty {
+                index += 1;
+                continue;
+            }
+            if let Some(def) = self.runtime.world().material_definition(material) {
+                slots.push(MaterialSlot {
+                    material_id: material.as_u8(),
+                    label: def.name.clone(),
+                    color: [def.color.r, def.color.g, def.color.b, def.color.a],
+                });
+            }
+            index += 1;
+        }
+        slots
+    }
+
+    pub(super) fn selected_material_slot_index(&self, slots: &[MaterialSlot]) -> usize {
+        slots
+            .iter()
+            .position(|slot| slot.material_id == self.selected_material.as_u8())
+            .unwrap_or(0)
+    }
+
     pub(super) fn apply_ui_settings(&mut self, settings: UiSettings, paused_before: bool) {
         self.brush_is_custom = settings.brush_is_custom;
         self.custom_brush_radius = settings.custom_brush_radius.clamp(1, MAX_WORLD_SIZE);
@@ -252,6 +280,8 @@ impl App {
         } else {
             settings.brush_radius
         };
+        self.edit_mode = settings.edit_mode;
+        self.select_material_slot(settings.selected_material_slot);
         self.tick_hz = settings.tick_hz.clamp(1.0, 240.0);
         self.camera_speed = settings.camera_speed.clamp(1.0, 500.0);
         self.look_sensitivity = settings.look_sensitivity.clamp(0.0001, 0.02);

@@ -6,10 +6,9 @@ use sand3d_core::{Material, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
-    DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
-    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, EditMode, MAX_WORLD_SIZE, MIN_WORLD_SIZE,
-    UiSettings, UiStats, WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
-    material_slot_for_digit,
+    cycle_slot, draw_hotbar, draw_hud, draw_menu, material_slot_for_digit, EditMode, MaterialSlot,
+    UiSettings, UiStats, DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
+    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, WORLD_CHUNK_SIZE,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -189,11 +188,17 @@ async fn run_async() -> Result<(), JsValue> {
                 ..Default::default()
             };
 
+            let material_slots = app.material_slots();
+            let selected_material_slot = app.selected_material_slot_index(&material_slots);
+            let selected_name = app.selected_material_name().to_owned();
+
             let mut settings = UiSettings {
                 menu_open: app.menu_open,
                 brush_radius: app.brush_radius,
                 brush_is_custom: app.brush_is_custom,
                 custom_brush_radius: app.custom_brush_radius,
+                edit_mode: app.edit_mode,
+                selected_material_slot,
                 tick_hz: app.tick_hz,
                 camera_speed: app.camera_speed,
                 look_sensitivity: app.look_sensitivity,
@@ -219,7 +224,8 @@ async fn run_async() -> Result<(), JsValue> {
             let ctx = app.egui_ctx.clone();
             ctx.set_pixels_per_point(app.pixels_per_point);
             let full_output = ctx.run_pass(raw_input, |ctx| {
-                draw_hud(ctx, &stats, &settings);
+                draw_hud(ctx, &stats, &settings, &selected_name);
+                draw_hotbar(ctx, &mut settings, &material_slots);
                 if settings.menu_open {
                     draw_menu(ctx, &mut settings, &stats);
                 }
@@ -229,7 +235,7 @@ async fn run_async() -> Result<(), JsValue> {
 
             let egui::FullOutput {
                 platform_output: _,
-                textures_delta,
+                mut textures_delta,
                 shapes,
                 pixels_per_point,
                 ..
@@ -265,6 +271,8 @@ async fn run_async() -> Result<(), JsValue> {
             if let Some(err) = render_err {
                 web_sys::console::error_1(&JsValue::from_str(&err.to_string()));
             }
+            // epaint 0.38 panics if a non-empty TexturesDelta is dropped without being cleared.
+            textures_delta.clear();
 
             app.fps_frames += 1;
             if now - app.fps_last_ms >= 1000.0 {

@@ -1,4 +1,4 @@
-//! Shared egui UI for Sand3D native and web clients.
+﻿//! Shared egui UI for Sand3D native and web clients.
 
 pub const DEFAULT_CUSTOM_BRUSH_RADIUS: u32 = 96;
 pub const DEFAULT_TICK_HZ: f32 = 60.0;
@@ -9,26 +9,14 @@ pub const MIN_WORLD_SIZE: u32 = 16;
 pub const MAX_WORLD_SIZE: u32 = 256;
 pub const WORLD_CHUNK_SIZE: u32 = 8;
 
-pub const FIXED_BRUSH_RADII: [(u32, u32); 9] = [
-    (1, 1),
-    (2, 2),
-    (3, 4),
-    (4, 8),
-    (5, 16),
-    (6, 24),
-    (7, 32),
-    (8, 48),
-    (9, 64),
-];
+pub const FIXED_BRUSH_RADII: [u32; 9] = [1, 2, 4, 8, 16, 24, 32, 48, 64];
 
 /// Returns the fixed brush radius for a numeric key `1..=9`.
 pub fn brush_radius_for_digit(digit: u32) -> Option<u32> {
-    FIXED_BRUSH_RADII
-        .iter()
-        .find_map(|(key, radius)| (*key == digit).then_some(*radius))
+    FIXED_BRUSH_RADII.get(digit.checked_sub(1)? as usize).copied()
 }
 
-/// Returns the zero-based material slot for a numeric key `1..=9`.
+/// Returns the zero-based hotbar slot for a numeric key `1..=9`.
 pub fn material_slot_for_digit(digit: u32) -> Option<usize> {
     if (1..=9).contains(&digit) {
         Some((digit - 1) as usize)
@@ -39,19 +27,17 @@ pub fn material_slot_for_digit(digit: u32) -> Option<usize> {
 
 /// Editing mode toggled with `M` while the menu is closed.
 ///
-/// There is no inventory UI yet. The mode decides what the number keys do:
-/// select the brush radius or select a registered material.
+/// The mode decides what the number keys and mouse wheel change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditMode {
-    /// Number keys select the brush radius; clicks paint the active material.
+    /// Number keys / wheel select the brush radius.
     #[default]
     Brush,
-    /// Number keys select the active material from the registry.
+    /// Number keys / wheel select the active material from the registry.
     Material,
 }
 
 impl EditMode {
-    /// Returns the other mode.
     #[inline]
     pub const fn toggled(self) -> Self {
         match self {
@@ -60,13 +46,26 @@ impl EditMode {
         }
     }
 
-    /// Short label for status output.
     #[inline]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Brush => "brocha",
             Self::Material => "material",
         }
+    }
+}
+
+/// A selectable material entry shown in the hotbar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialSlot {
+    pub material_id: u8,
+    pub label: String,
+    pub color: [u8; 4],
+}
+
+impl MaterialSlot {
+    pub fn color32(&self) -> egui::Color32 {
+        egui::Color32::from_rgba_unmultiplied(self.color[0], self.color[1], self.color[2], self.color[3])
     }
 }
 
@@ -86,6 +85,8 @@ pub struct UiSettings {
     pub brush_radius: u32,
     pub brush_is_custom: bool,
     pub custom_brush_radius: u32,
+    pub edit_mode: EditMode,
+    pub selected_material_slot: usize,
     pub tick_hz: f32,
     pub camera_speed: f32,
     pub look_sensitivity: f32,
@@ -105,10 +106,7 @@ pub fn validate_world_size(size: [u32; 3]) -> Result<(), &'static str> {
     if size.contains(&0) {
         return Err("Las dimensiones deben ser mayores que cero.");
     }
-    if size
-        .iter()
-        .any(|&dimension| dimension % WORLD_CHUNK_SIZE != 0)
-    {
+    if size.iter().any(|&dimension| dimension % WORLD_CHUNK_SIZE != 0) {
         return Err("Las dimensiones deben ser múltiplos de 8.");
     }
     let volume = size[0] as u64 * size[1] as u64 * size[2] as u64;
@@ -118,7 +116,44 @@ pub fn validate_world_size(size: [u32; 3]) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettings) {
+pub fn next_brush_radius(current: u32) -> u32 {
+    for radius in FIXED_BRUSH_RADII {
+        if radius > current {
+            return radius;
+        }
+    }
+    *FIXED_BRUSH_RADII.last().unwrap_or(&64)
+}
+
+pub fn prev_brush_radius(current: u32) -> u32 {
+    let mut prev = FIXED_BRUSH_RADII[0];
+    for radius in FIXED_BRUSH_RADII {
+        if radius >= current {
+            break;
+        }
+        prev = radius;
+    }
+    prev
+}
+
+pub fn cycle_brush_radius(current: u32, forward: bool) -> u32 {
+    if forward { next_brush_radius(current) } else { prev_brush_radius(current) }
+}
+
+pub fn cycle_slot(current: usize, len: usize, forward: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if forward {
+        (current + 1) % len
+    } else if current == 0 {
+        len - 1
+    } else {
+        current - 1
+    }
+}
+
+pub fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettings, selected_name: &str) {
     egui::Window::new("Sand3D HUD")
         .title_bar(false)
         .resizable(false)
@@ -126,31 +161,80 @@ pub fn draw_hud(ctx: &egui::Context, stats: &UiStats, settings: &UiSettings) {
         .interactable(false)
         .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
         .show(ctx, |ui| {
+            
+            ui.label(format!("Material: {selected_name}"));
             ui.label(format!(
                 "Brocha: {}{}",
                 settings.brush_radius,
-                if settings.brush_is_custom {
-                    " (custom)"
-                } else {
-                    ""
-                }
+                if settings.brush_is_custom { " (custom)" } else { "" }
             ));
             ui.label(format!("FPS: {:.0}", stats.fps));
             ui.label(format!("Tick: {}", stats.tick));
-            ui.label(format!(
-                "Activos: {}  Dirty: {}",
-                stats.active_chunks, stats.dirty_chunks
-            ));
-            ui.label(format!(
-                "Mundo: {}x{}x{}",
-                settings.world_size[0], settings.world_size[1], settings.world_size[2]
-            ));
-            ui.label(if settings.paused {
-                "Pausa: sí"
-            } else {
-                "Pausa: no"
-            });
-            ui.label("I: configuración   C: limpiar   B: arena");
+            ui.label(format!("Activos: {}  Dirty: {}", stats.active_chunks, stats.dirty_chunks));
+            ui.label(format!("Mundo: {}x{}x{}", settings.world_size[0], settings.world_size[1], settings.world_size[2]));
+            ui.label(if settings.paused { "Pausa: sí" } else { "Pausa: no" });
+            ui.label("1-9/rueda: material  +/-: brocha  0: brocha custom  I: menú  C: limpiar");
+        });
+}
+
+pub fn draw_hotbar(ctx: &egui::Context, settings: &mut UiSettings, material_slots: &[MaterialSlot]) {
+    egui::Area::new(egui::Id::unique("sand3d-hotbar"))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -36.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(18, 18, 18, 230))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(70)))
+                .corner_radius(6.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Materiales").strong().color(egui::Color32::WHITE));
+                        if material_slots.is_empty() {
+                            ui.label(egui::RichText::new("(sin materiales)").color(egui::Color32::WHITE));
+                        }
+                        for (index, slot) in material_slots.iter().enumerate().take(9) {
+                            let selected = index == settings.selected_material_slot;
+                            let fill = if selected {
+                                egui::Color32::from_rgb(60, 90, 140)
+                            } else {
+                                egui::Color32::from_rgb(40, 40, 40)
+                            };
+                            let stroke_color = if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(90) };
+
+                            let swatch_size = egui::vec2(16.0, 16.0);
+                            let (rect, swatch_response) = ui.allocate_exact_size(swatch_size, egui::Sense::click());
+                            ui.painter().rect_filled(rect, 3.0, slot.color32());
+                            ui.painter().rect_stroke(rect, 3.0, egui::Stroke::new(1.0, egui::Color32::from_gray(220)), egui::StrokeKind::Inside);
+
+                            let button = egui::Button::new(
+                                egui::RichText::new(format!("{} {}", index + 1, slot.label)).color(egui::Color32::WHITE),
+                            )
+                            .fill(fill)
+                            .stroke(egui::Stroke::new(if selected { 2.0 } else { 1.0 }, stroke_color));
+                            let response = ui.add(button);
+                            if response.clicked() || swatch_response.clicked() {
+                                settings.selected_material_slot = index;
+                            }
+                            ui.add_space(6.0);
+                        }
+
+                        ui.separator();
+                        ui.label(egui::RichText::new("Brocha").strong().color(egui::Color32::WHITE));
+                        if ui.small_button("-").clicked() {
+                            settings.brush_radius = prev_brush_radius(settings.brush_radius);
+                            settings.brush_is_custom = false;
+                        }
+                        let label = if settings.brush_is_custom { format!("{}c", settings.brush_radius) } else { settings.brush_radius.to_string() };
+                        if ui.button(label).clicked() {
+                            settings.brush_is_custom = !settings.brush_is_custom;
+                            if settings.brush_is_custom { settings.brush_radius = settings.custom_brush_radius; }
+                        }
+                        if ui.small_button("+").clicked() {
+                            settings.brush_radius = next_brush_radius(settings.brush_radius);
+                            settings.brush_is_custom = false;
+                        }
+                    });
+                });
         });
 }
 
@@ -162,50 +246,25 @@ pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats
         .default_width(340.0)
         .show(ctx, |ui| {
             ui.heading("Brocha");
-            ui.add(
-                egui::Slider::new(&mut settings.custom_brush_radius, 1..=MAX_WORLD_SIZE)
-                    .text("Radio custom (tecla 0)"),
-            );
+            ui.add(egui::Slider::new(&mut settings.custom_brush_radius, 1..=MAX_WORLD_SIZE).text("Radio custom"));
             if ui.button("Usar radio custom").clicked() {
                 settings.brush_is_custom = true;
                 settings.brush_radius = settings.custom_brush_radius;
             }
-            ui.label(format!(
-                "Activa: {}{}",
-                settings.brush_radius,
-                if settings.brush_is_custom {
-                    " (custom)"
-                } else {
-                    ""
-                }
-            ));
-            ui.label("Teclas 1–9: 1, 2, 4, 8, 16, 24, 32, 48, 64");
+            ui.label(format!("Activa: {}{}", settings.brush_radius, if settings.brush_is_custom { " (custom)" } else { "" }));
+            ui.label("1-9 o rueda seleccionan material. +/- cambia el tamaño de brocha. 0 usa brocha custom.");
             ui.separator();
 
             ui.heading("Mundo");
             ui.checkbox(&mut settings.uniform_size, "Tamaño uniforme");
             if settings.uniform_size {
                 let mut size = settings.world_size_draft[0];
-                if ui
-                    .add(
-                        egui::Slider::new(&mut size, MIN_WORLD_SIZE..=MAX_WORLD_SIZE)
-                            .step_by(8.0)
-                            .text("X/Y/Z"),
-                    )
-                    .changed()
-                {
+                if ui.add(egui::Slider::new(&mut size, MIN_WORLD_SIZE..=MAX_WORLD_SIZE).step_by(8.0).text("X/Y/Z")).changed() {
                     settings.world_size_draft = [size; 3];
                 }
             } else {
                 for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
-                    ui.add(
-                        egui::Slider::new(
-                            &mut settings.world_size_draft[axis],
-                            MIN_WORLD_SIZE..=MAX_WORLD_SIZE,
-                        )
-                        .step_by(8.0)
-                        .text(label),
-                    );
+                    ui.add(egui::Slider::new(&mut settings.world_size_draft[axis], MIN_WORLD_SIZE..=MAX_WORLD_SIZE).step_by(8.0).text(label));
                 }
             }
             ui.horizontal(|ui| {
@@ -217,14 +276,8 @@ pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats
                 }
             });
             match validate_world_size(settings.world_size_draft) {
-                Ok(()) => {
-                    if ui.button("Aplicar tamaño").clicked() {
-                        settings.apply_resize = true;
-                    }
-                }
-                Err(err) => {
-                    ui.colored_label(egui::Color32::RED, err);
-                }
+                Ok(()) => { if ui.button("Aplicar tamaño").clicked() { settings.apply_resize = true; } }
+                Err(err) => { ui.colored_label(egui::Color32::RED, err); }
             }
             ui.separator();
 
@@ -235,22 +288,14 @@ pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats
             ui.separator();
             ui.heading("Cámara");
             ui.add(egui::Slider::new(&mut settings.camera_speed, 1.0..=500.0).text("Velocidad"));
-            ui.add(
-                egui::Slider::new(&mut settings.look_sensitivity, 0.0001..=0.02)
-                    .logarithmic(true)
-                    .text("Sensibilidad"),
-            );
+            ui.add(egui::Slider::new(&mut settings.look_sensitivity, 0.0001..=0.02).logarithmic(true).text("Sensibilidad"));
             ui.add(egui::Slider::new(&mut settings.fov_degrees, 30.0..=110.0).text("FOV (°)"));
 
             ui.separator();
             ui.heading("Acciones");
             ui.horizontal(|ui| {
-                if ui.button("Limpiar mundo").clicked() {
-                    settings.clear_world = true;
-                }
-                if ui.button("Recargar demo").clicked() {
-                    settings.reload_demo = true;
-                }
+                if ui.button("Limpiar mundo").clicked() { settings.clear_world = true; }
+                if ui.button("Recargar demo").clicked() { settings.reload_demo = true; }
             });
 
             ui.separator();
@@ -260,29 +305,48 @@ pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats
             } else {
                 ui.label("Sin datos.");
             }
-            if ui.button("Actualizar").clicked() {
-                settings.refresh_stats = true;
-            }
+            if ui.button("Actualizar").clicked() { settings.refresh_stats = true; }
 
             ui.separator();
-            if ui.button("Cerrar (I / Esc)").clicked() {
-                settings.close_menu = true;
-            }
+            if ui.button("Cerrar (I / Esc)").clicked() { settings.close_menu = true; }
         });
-    if !open {
-        settings.close_menu = true;
-    }
+    if !open { settings.close_menu = true; }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn edit_mode_toggles_between_brush_and_material() {
-        assert_eq!(EditMode::default(), EditMode::Brush);
-        assert_eq!(EditMode::Brush.toggled(), EditMode::Material);
-        assert_eq!(EditMode::Material.toggled(), EditMode::Brush);
+    fn sample_settings() -> UiSettings {
+        UiSettings {
+            menu_open: false,
+            brush_radius: 2,
+            brush_is_custom: false,
+            custom_brush_radius: DEFAULT_CUSTOM_BRUSH_RADIUS,
+            edit_mode: EditMode::Material,
+            selected_material_slot: 0,
+            tick_hz: DEFAULT_TICK_HZ,
+            camera_speed: DEFAULT_CAMERA_SPEED,
+            look_sensitivity: DEFAULT_LOOK_SENSITIVITY,
+            fov_degrees: DEFAULT_FOV_DEGREES,
+            paused: false,
+            world_size: [128, 128, 128],
+            world_size_draft: [128, 128, 128],
+            uniform_size: true,
+            close_menu: false,
+            apply_resize: false,
+            refresh_stats: false,
+            clear_world: false,
+            reload_demo: false,
+        }
+    }
+
+    fn sample_slots() -> Vec<MaterialSlot> {
+        vec![
+            MaterialSlot { material_id: 1, label: "sand".to_owned(), color: [194, 178, 128, 255] },
+            MaterialSlot { material_id: 2, label: "wall".to_owned(), color: [120, 120, 120, 255] },
+            MaterialSlot { material_id: 3, label: "water".to_owned(), color: [70, 130, 220, 200] },
+        ]
     }
 
     #[test]
@@ -291,5 +355,78 @@ mod tests {
         assert_eq!(material_slot_for_digit(1), Some(0));
         assert_eq!(material_slot_for_digit(9), Some(8));
         assert_eq!(material_slot_for_digit(10), None);
+    }
+
+    #[test]
+    fn brush_radius_cycles_across_fixed_steps() {
+        assert_eq!(next_brush_radius(1), 2);
+        assert_eq!(next_brush_radius(2), 4);
+        assert_eq!(prev_brush_radius(4), 2);
+        assert_eq!(prev_brush_radius(1), 1);
+        assert_eq!(next_brush_radius(64), 64);
+        assert_eq!(cycle_brush_radius(8, true), 16);
+        assert_eq!(cycle_brush_radius(8, false), 4);
+    }
+
+    #[test]
+    fn cycle_slot_wraps_both_directions() {
+        assert_eq!(cycle_slot(0, 3, true), 1);
+        assert_eq!(cycle_slot(2, 3, true), 0);
+        assert_eq!(cycle_slot(0, 3, false), 2);
+        assert_eq!(cycle_slot(2, 3, false), 1);
+        assert_eq!(cycle_slot(0, 0, true), 0);
+        assert_eq!(cycle_slot(5, 1, true), 0);
+    }
+
+    #[test]
+    fn edit_mode_toggles() {
+        assert_eq!(EditMode::Brush.toggled(), EditMode::Material);
+        assert_eq!(EditMode::Material.toggled(), EditMode::Brush);
+        assert_eq!(EditMode::Brush.label(), "brocha");
+        assert_eq!(EditMode::Material.label(), "material");
+    }
+
+    #[test]
+    fn hotbar_hud_and_menu_render_without_panicking() {
+        let ctx = egui::Context::default();
+        let mut settings = sample_settings();
+        settings.menu_open = true;
+        let slots = sample_slots();
+        let stats = UiStats {
+            fps: 60.0,
+            tick: 42,
+            active_chunks: 10,
+            dirty_chunks: 3,
+            materials: Some((100, 20)),
+        };
+
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            draw_hud(ctx, &stats, &settings, "sand");
+            draw_hotbar(ctx, &mut settings, &slots);
+            draw_menu(ctx, &mut settings, &stats);
+        });
+
+        // The pass should produce some paint commands / shapes.
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+        // Rendering should not mutate these core selections by itself.
+        assert_eq!(settings.selected_material_slot, 0);
+        assert_eq!(settings.edit_mode, EditMode::Material);
+        assert!(!settings.close_menu);
+    }
+
+    #[test]
+    fn hotbar_renders_when_empty() {
+        let ctx = egui::Context::default();
+        let mut settings = sample_settings();
+        settings.selected_material_slot = 99; // out of range should not panic
+        let slots: Vec<MaterialSlot> = Vec::new();
+        let stats = UiStats::default();
+
+        let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            draw_hud(ctx, &stats, &settings, "?");
+            draw_hotbar(ctx, &mut settings, &slots);
+        });
+        output.textures_delta.clear();
     }
 }

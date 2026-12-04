@@ -1,4 +1,4 @@
-use std::error::Error;
+﻿use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,14 +8,13 @@ use sand3d_core::{Material, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
-    DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
-    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, EditMode, MAX_WORLD_SIZE, MIN_WORLD_SIZE,
-    UiSettings, UiStats, WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
-    material_slot_for_digit,
+    cycle_slot, draw_hotbar, draw_hud, draw_menu, material_slot_for_digit, EditMode, MaterialSlot,
+    UiSettings, UiStats, DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
+    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, WORLD_CHUNK_SIZE,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -374,14 +373,11 @@ impl Sand3dApp {
         }
     }
 
-    /// Selects the material stored in a zero-based slot, in identifier order.
-    fn select_material_slot(&mut self, slot: usize) {
-        let material = self
-            .runtime
-            .as_ref()
-            .and_then(|runtime| runtime.material_slot(slot));
-        if let Some(material) = material {
-            self.selected_material = material;
+    /// Selects the material shown at a zero-based display slot in the hotbar.
+    fn select_material_slot(&mut self, display_slot: usize) {
+        let slots = self.material_slots();
+        if let Some(slot) = slots.get(display_slot) {
+            self.selected_material = Material::from_u8(slot.material_id);
         }
     }
 
@@ -391,6 +387,36 @@ impl Sand3dApp {
             .and_then(|runtime| runtime.world().material_definition(self.selected_material))
             .map(|definition| definition.name.as_str())
             .unwrap_or("?")
+    }
+
+    fn material_slots(&self) -> Vec<MaterialSlot> {
+        let Some(runtime) = &self.runtime else {
+            return Vec::new();
+        };
+        let mut slots = Vec::new();
+        let mut index = 0;
+        while let Some(material) = runtime.material_slot(index) {
+            if material == Material::Empty {
+                index += 1;
+                continue;
+            }
+            if let Some(def) = runtime.world().material_definition(material) {
+                slots.push(MaterialSlot {
+                    material_id: material.as_u8(),
+                    label: def.name.clone(),
+                    color: [def.color.r, def.color.g, def.color.b, def.color.a],
+                });
+            }
+            index += 1;
+        }
+        slots
+    }
+
+    fn selected_material_slot_index(&self, slots: &[MaterialSlot]) -> usize {
+        slots
+            .iter()
+            .position(|slot| slot.material_id == self.selected_material.as_u8())
+            .unwrap_or(0)
     }
 
     fn redraw(&mut self) {
@@ -458,11 +484,17 @@ impl Sand3dApp {
             egui::RawInput::default()
         };
 
+        let material_slots = self.material_slots();
+        let selected_material_slot = self.selected_material_slot_index(&material_slots);
+        let selected_name = self.selected_material_name().to_owned();
+
         let mut settings = UiSettings {
             menu_open: self.menu_open,
             brush_radius: self.brush_radius,
             brush_is_custom: self.brush_is_custom,
             custom_brush_radius: self.custom_brush_radius,
+            edit_mode: self.edit_mode,
+            selected_material_slot,
             tick_hz: self.tick_hz,
             camera_speed: self.camera_speed,
             look_sensitivity: self.look_sensitivity,
@@ -487,7 +519,8 @@ impl Sand3dApp {
 
         let ctx = self.egui_ctx.clone();
         let full_output = ctx.run_pass(raw_input, |ctx| {
-            draw_hud(ctx, &stats, &settings);
+            draw_hud(ctx, &stats, &settings, &selected_name);
+            draw_hotbar(ctx, &mut settings, &material_slots);
             if settings.menu_open {
                 draw_menu(ctx, &mut settings, &stats);
             }
@@ -497,7 +530,7 @@ impl Sand3dApp {
 
         let egui::FullOutput {
             platform_output,
-            textures_delta,
+            mut textures_delta,
             shapes,
             pixels_per_point,
             ..
@@ -552,6 +585,8 @@ impl Sand3dApp {
                 }
             }
         }
+        // epaint 0.38 panics if a non-empty TexturesDelta is dropped without being cleared.
+        textures_delta.clear();
 
         self.fps_frames += 1;
         let fps_now = Instant::now();
@@ -584,6 +619,8 @@ impl Sand3dApp {
         } else {
             settings.brush_radius
         };
+        self.edit_mode = settings.edit_mode;
+        self.select_material_slot(settings.selected_material_slot);
         self.tick_hz = settings.tick_hz.clamp(1.0, 240.0);
         self.camera_speed = settings.camera_speed.clamp(1.0, 500.0);
         self.look_sensitivity = settings.look_sensitivity.clamp(0.0001, 0.02);
@@ -793,9 +830,6 @@ impl ApplicationHandler for Sand3dApp {
                     PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => {
                         self.move_down = pressed
                     }
-                    PhysicalKey::Code(KeyCode::KeyM) if pressed => {
-                        self.edit_mode = self.edit_mode.toggled();
-                    }
                     PhysicalKey::Code(KeyCode::KeyB) if pressed => {
                         self.place_selected_at_center();
                     }
@@ -806,22 +840,42 @@ impl ApplicationHandler for Sand3dApp {
                         self.material_counts = Some((0, 0));
                     }
                     PhysicalKey::Code(code) if pressed => {
-                        if self.edit_mode == EditMode::Material {
-                            if let Some(slot) =
-                                digit_for_keycode(code).and_then(material_slot_for_digit)
-                            {
-                                self.select_material_slot(slot);
-                            }
-                        } else if let Some(radius) = brush_radius_for_keycode(code) {
-                            self.brush_radius = radius;
-                            self.brush_is_custom = false;
-                        } else if matches!(code, KeyCode::Digit0 | KeyCode::Numpad0) {
+                        let logical_plus = matches!(event.logical_key.as_ref(), winit::keyboard::Key::Character("+" | "="));
+                        let logical_minus = matches!(event.logical_key.as_ref(), winit::keyboard::Key::Character("-" | "_"));
+                        if matches!(code, KeyCode::Digit0 | KeyCode::Numpad0) {
                             self.brush_radius = self.custom_brush_radius;
                             self.brush_is_custom = true;
+                        } else if logical_plus || matches!(code, KeyCode::NumpadAdd | KeyCode::Equal | KeyCode::BracketRight) {
+                            self.brush_radius = sand3d_ui::next_brush_radius(self.brush_radius);
+                            self.brush_is_custom = false;
+                        } else if logical_minus || matches!(code, KeyCode::NumpadSubtract | KeyCode::Minus | KeyCode::Slash) {
+                            self.brush_radius = sand3d_ui::prev_brush_radius(self.brush_radius);
+                            self.brush_is_custom = false;
+                        } else if let Some(slot) =
+                            digit_for_keycode(code).and_then(material_slot_for_digit)
+                        {
+                            self.select_material_slot(slot);
                         }
                     }
                     _ => {}
                 }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.menu_open {
+                    return;
+                }
+                let amount = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 120.0,
+                };
+                if amount.abs() < f32::EPSILON {
+                    return;
+                }
+                let forward = amount > 0.0;
+                let slots = self.material_slots();
+                let current = self.selected_material_slot_index(&slots);
+                let next = cycle_slot(current, slots.len(), forward);
+                self.select_material_slot(next);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if self.menu_open {
@@ -875,6 +929,4 @@ fn digit_for_keycode(code: KeyCode) -> Option<u32> {
     })
 }
 
-fn brush_radius_for_keycode(code: KeyCode) -> Option<u32> {
-    brush_radius_for_digit(digit_for_keycode(code)?)
-}
+
