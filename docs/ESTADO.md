@@ -94,7 +94,8 @@ ahora **render instanciado de caras visibles con cámara en primera persona** (F
 - Demo nativa con `winit` 0.30 y WGPU 30.
 - Crea un mundo demo 128³.
 - Avanza la simulación con un acumulador fijo a 60 Hz.
-- Cámara primera persona con pointer lock: WASD mover, Space subir, Shift bajar, mouse mira, clic izq. rompe, clic der. coloca arena (brush).
+- Cámara primera persona con pointer lock: WASD mover, Space subir, Shift bajar, mouse mira, clic izq. rompe, clic der. coloca el material activo (brush).
+- `M` alterna modo brocha y modo material; en modo material `1..9` eligen un material registrado y en modo brocha `1..9` ajustan el radio. El título de la ventana muestra modo y material.
 - Renderiza el mundo mediante `Renderer::render_world`.
 - Registra media de tick, chunks simulados y contadores de movimiento cada 120 ticks.
 
@@ -121,7 +122,8 @@ cargo check --workspace --target wasm32-unknown-unknown ✅
 ## 5. Limitaciones conocidas
 
 1. El autómata ya soporta polvo, líquidos, gases y materiales estáticos, pero no
-   hay UI de inventario ni paleta completa: la demo sigue usando arena y pared.
+   hay UI de inventario ni paleta visual: la selección es por teclas (`M` y
+   `1..9`) sobre los materiales registrados.
 2. El registro de materiales aún no se serializa en saves/replay.
 3. El outbox práctico usa `Vec<MoveIntent>` por worker; el layout reservado del
    outbox fijo en la arena es una representación futura/optimización.

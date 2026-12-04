@@ -179,6 +179,20 @@ impl SandRuntime {
         self.world.remove_material(material)
     }
 
+    /// Material for a zero-based slot, ignoring `Empty`.
+    ///
+    /// Slots follow identifier order, so the built-ins come first and
+    /// user-defined materials follow in creation order. Clients use this to map
+    /// number keys to materials without hard-coding identifiers.
+    pub fn material_slot(&self, slot: usize) -> Option<Material> {
+        self.world
+            .materials()
+            .iter()
+            .map(|(material, _)| material)
+            .filter(|material| !material.is_empty())
+            .nth(slot)
+    }
+
     /// Mutable access to the command queue.
     ///
     /// Game/tool code should prefer [`SandRuntime::push`].
@@ -557,6 +571,26 @@ mod tests {
         }
 
         assert_eq!(run(1), run(4));
+    }
+
+    #[test]
+    fn material_slots_follow_identifier_order() {
+        let mut runtime = small_runtime();
+        assert_eq!(runtime.material_slot(0), Some(Material::Sand));
+        assert_eq!(runtime.material_slot(1), Some(Material::Wall));
+        assert_eq!(runtime.material_slot(2), None);
+        assert!(runtime.material_slot(usize::MAX).is_none());
+
+        let water = runtime
+            .create_material(MaterialDefinition::new(
+                "Water",
+                Rgba8::new(40, 80, 220, 255),
+                60,
+                MovementKernel::liquid(),
+            ))
+            .expect("material must be created");
+
+        assert_eq!(runtime.material_slot(2), Some(water));
     }
 
     #[test]

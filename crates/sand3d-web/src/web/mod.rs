@@ -7,8 +7,9 @@ use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, req
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
     DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
-    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, UiSettings, UiStats,
-    WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
+    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, EditMode, MAX_WORLD_SIZE, MIN_WORLD_SIZE,
+    UiSettings, UiStats, WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
+    material_slot_for_digit,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -114,6 +115,8 @@ async fn run_async() -> Result<(), JsValue> {
         brush_radius: 1,
         brush_is_custom: false,
         custom_brush_radius: DEFAULT_CUSTOM_BRUSH_RADIUS,
+        edit_mode: EditMode::default(),
+        selected_material: Material::Sand,
         tick_hz: DEFAULT_TICK_HZ,
         camera_speed: DEFAULT_CAMERA_SPEED,
         look_sensitivity: DEFAULT_LOOK_SENSITIVITY,
@@ -269,8 +272,11 @@ async fn run_async() -> Result<(), JsValue> {
                 app.fps = fps as f32;
                 if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
                     doc.set_title(&format!(
-                        "Sand3D - {:.0} FPS - tick {}",
-                        fps, app.tick_count
+                        "Sand3D - {:.0} FPS - tick {} - {} - {}",
+                        fps,
+                        app.tick_count,
+                        app.edit_mode.label(),
+                        app.selected_material_name()
                     ));
                 }
                 app.fps_frames = 0;

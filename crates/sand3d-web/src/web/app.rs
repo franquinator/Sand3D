@@ -22,6 +22,8 @@ pub(super) struct App {
     pub(super) brush_radius: u32,
     pub(super) brush_is_custom: bool,
     pub(super) custom_brush_radius: u32,
+    pub(super) edit_mode: EditMode,
+    pub(super) selected_material: Material,
     pub(super) tick_hz: f32,
     pub(super) camera_speed: f32,
     pub(super) look_sensitivity: f32,
@@ -185,26 +187,23 @@ impl App {
             [p.x, p.y, p.z]
         };
         let hit = raycast(self.runtime.world(), origin, dir, REACH);
-        let center = match material {
-            Material::Empty => {
-                hit.map(|h| [h.voxel[0] as i32, h.voxel[1] as i32, h.voxel[2] as i32])
-            }
-            Material::Sand => {
-                hit.and_then(|h| h.previous.map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]))
-            }
-            _ => None,
+        let center = if material.is_empty() {
+            // Erasing targets the voxel that was hit.
+            hit.map(|h| [h.voxel[0] as i32, h.voxel[1] as i32, h.voxel[2] as i32])
+        } else {
+            // Any solid material is placed in the empty voxel before the hit.
+            hit.and_then(|h| h.previous.map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]))
         };
         let center = center.or_else(|| {
-            if material == Material::Sand {
-                let size = self.runtime.world().config().size;
-                Some([
-                    (fallback[0].round() as i32).clamp(1, size[0] as i32 - 2),
-                    (fallback[1].round() as i32).clamp(1, size[1] as i32 - 2),
-                    (fallback[2].round() as i32).clamp(1, size[2] as i32 - 2),
-                ])
-            } else {
-                None
+            if material.is_empty() {
+                return None;
             }
+            let size = self.runtime.world().config().size;
+            Some([
+                (fallback[0].round() as i32).clamp(1, size[0] as i32 - 2),
+                (fallback[1].round() as i32).clamp(1, size[1] as i32 - 2),
+                (fallback[2].round() as i32).clamp(1, size[2] as i32 - 2),
+            ])
         });
         if let Some(center) = center {
             self.runtime.push(WorldCommand::Brush {
@@ -215,8 +214,9 @@ impl App {
         }
     }
 
-    pub(super) fn place_sand_at_center(&mut self) {
+    pub(super) fn place_selected_at_center(&mut self) {
         let radius = self.brush_radius;
+        let material = self.selected_material;
         let size = self.runtime.world().config().size;
         self.runtime.push(WorldCommand::Brush {
             center: [
@@ -225,8 +225,23 @@ impl App {
                 (size[2] / 2) as i32,
             ],
             radius,
-            material: Material::Sand,
+            material,
         });
+    }
+
+    /// Selects the material stored in a zero-based slot, in identifier order.
+    pub(super) fn select_material_slot(&mut self, slot: usize) {
+        if let Some(material) = self.runtime.material_slot(slot) {
+            self.selected_material = material;
+        }
+    }
+
+    pub(super) fn selected_material_name(&self) -> &str {
+        self.runtime
+            .world()
+            .material_definition(self.selected_material)
+            .map(|definition| definition.name.as_str())
+            .unwrap_or("?")
     }
 
     pub(super) fn apply_ui_settings(&mut self, settings: UiSettings, paused_before: bool) {

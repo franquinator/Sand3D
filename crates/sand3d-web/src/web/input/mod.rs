@@ -1,7 +1,10 @@
 use super::*;
 
 mod mapping;
-use mapping::{brush_radius_for_code, canvas_pos, egui_key, egui_pointer_button, update_modifiers};
+use mapping::{
+    brush_radius_for_code, canvas_pos, digit_for_code, egui_key, egui_pointer_button,
+    update_modifiers,
+};
 
 pub(super) fn is_pointer_locked(canvas: &HtmlCanvasElement) -> bool {
     document()
@@ -66,7 +69,10 @@ pub(super) fn install_input_handlers(
 
             match e.button() {
                 0 => app.apply_raycast_brush(Material::Empty),
-                2 => app.apply_raycast_brush(Material::Sand),
+                2 => {
+                    let material = app.selected_material;
+                    app.apply_raycast_brush(material);
+                }
                 _ => {}
             }
         });
@@ -222,13 +228,18 @@ pub(super) fn install_input_handlers(
                     app.move_up = true;
                 }
                 "ShiftLeft" | "ShiftRight" => app.move_down = true,
-                "KeyB" if pressed => app.place_sand_at_center(),
+                "KeyM" if pressed => app.edit_mode = app.edit_mode.toggled(),
+                "KeyB" if pressed => app.place_selected_at_center(),
                 "KeyC" if pressed => {
                     app.runtime.push(WorldCommand::Clear);
                     app.material_counts = Some((0, 0));
                 }
                 code if pressed => {
-                    if let Some(radius) = brush_radius_for_code(code) {
+                    if app.edit_mode == EditMode::Material {
+                        if let Some(slot) = digit_for_code(code).and_then(material_slot_for_digit) {
+                            app.select_material_slot(slot);
+                        }
+                    } else if let Some(radius) = brush_radius_for_code(code) {
                         app.brush_radius = radius;
                         app.brush_is_custom = false;
                     } else if matches!(code, "Digit0" | "Numpad0") {

@@ -28,6 +28,48 @@ pub fn brush_radius_for_digit(digit: u32) -> Option<u32> {
         .find_map(|(key, radius)| (*key == digit).then_some(*radius))
 }
 
+/// Returns the zero-based material slot for a numeric key `1..=9`.
+pub fn material_slot_for_digit(digit: u32) -> Option<usize> {
+    if (1..=9).contains(&digit) {
+        Some((digit - 1) as usize)
+    } else {
+        None
+    }
+}
+
+/// Editing mode toggled with `M` while the menu is closed.
+///
+/// There is no inventory UI yet. The mode decides what the number keys do:
+/// select the brush radius or select a registered material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditMode {
+    /// Number keys select the brush radius; clicks paint the active material.
+    #[default]
+    Brush,
+    /// Number keys select the active material from the registry.
+    Material,
+}
+
+impl EditMode {
+    /// Returns the other mode.
+    #[inline]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Brush => Self::Material,
+            Self::Material => Self::Brush,
+        }
+    }
+
+    /// Short label for status output.
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Brush => "brocha",
+            Self::Material => "material",
+        }
+    }
+}
+
 /// Values copied out of the runtime for one frame of UI.
 #[derive(Clone, Copy, Default)]
 pub struct UiStats {
@@ -229,5 +271,25 @@ pub fn draw_menu(ctx: &egui::Context, settings: &mut UiSettings, stats: &UiStats
         });
     if !open {
         settings.close_menu = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_mode_toggles_between_brush_and_material() {
+        assert_eq!(EditMode::default(), EditMode::Brush);
+        assert_eq!(EditMode::Brush.toggled(), EditMode::Material);
+        assert_eq!(EditMode::Material.toggled(), EditMode::Brush);
+    }
+
+    #[test]
+    fn material_slots_start_at_one_and_stop_at_nine() {
+        assert_eq!(material_slot_for_digit(0), None);
+        assert_eq!(material_slot_for_digit(1), Some(0));
+        assert_eq!(material_slot_for_digit(9), Some(8));
+        assert_eq!(material_slot_for_digit(10), None);
     }
 }

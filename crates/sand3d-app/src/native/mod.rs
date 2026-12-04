@@ -9,8 +9,9 @@ use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, req
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
     DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
-    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, UiSettings, UiStats,
-    WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
+    DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, EditMode, MAX_WORLD_SIZE, MIN_WORLD_SIZE,
+    UiSettings, UiStats, WORLD_CHUNK_SIZE, brush_radius_for_digit, draw_hud, draw_menu,
+    material_slot_for_digit,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -52,6 +53,8 @@ pub struct Sand3dApp {
     brush_radius: u32,
     brush_is_custom: bool,
     custom_brush_radius: u32,
+    edit_mode: EditMode,
+    selected_material: Material,
     tick_hz: f32,
     camera_speed: f32,
     look_sensitivity: f32,
@@ -94,6 +97,8 @@ impl Default for Sand3dApp {
             brush_radius: 1,
             brush_is_custom: false,
             custom_brush_radius: DEFAULT_CUSTOM_BRUSH_RADIUS,
+            edit_mode: EditMode::default(),
+            selected_material: Material::Sand,
             tick_hz: DEFAULT_TICK_HZ,
             camera_speed: DEFAULT_CAMERA_SPEED,
             look_sensitivity: DEFAULT_LOOK_SENSITIVITY,
@@ -325,26 +330,23 @@ impl Sand3dApp {
             return;
         };
         let hit = raycast(runtime.world(), origin, dir, REACH);
-        let center = match material {
-            Material::Empty => {
-                hit.map(|h| [h.voxel[0] as i32, h.voxel[1] as i32, h.voxel[2] as i32])
-            }
-            Material::Sand => {
-                hit.and_then(|h| h.previous.map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]))
-            }
-            _ => None,
+        let center = if material.is_empty() {
+            // Erasing targets the voxel that was hit.
+            hit.map(|h| [h.voxel[0] as i32, h.voxel[1] as i32, h.voxel[2] as i32])
+        } else {
+            // Any solid material is placed in the empty voxel before the hit.
+            hit.and_then(|h| h.previous.map(|p| [p[0] as i32, p[1] as i32, p[2] as i32]))
         };
         let center = center.or_else(|| {
-            if material == Material::Sand {
-                let size = runtime.world().config().size;
-                Some([
-                    (fallback[0].round() as i32).clamp(1, size[0] as i32 - 2),
-                    (fallback[1].round() as i32).clamp(1, size[1] as i32 - 2),
-                    (fallback[2].round() as i32).clamp(1, size[2] as i32 - 2),
-                ])
-            } else {
-                None
+            if material.is_empty() {
+                return None;
             }
+            let size = runtime.world().config().size;
+            Some([
+                (fallback[0].round() as i32).clamp(1, size[0] as i32 - 2),
+                (fallback[1].round() as i32).clamp(1, size[1] as i32 - 2),
+                (fallback[2].round() as i32).clamp(1, size[2] as i32 - 2),
+            ])
         });
         if let Some(center) = center {
             runtime.push(WorldCommand::Brush {
@@ -355,8 +357,9 @@ impl Sand3dApp {
         }
     }
 
-    fn place_sand_at_center(&mut self) {
+    fn place_selected_at_center(&mut self) {
         let radius = self.brush_radius;
+        let material = self.selected_material;
         if let Some(runtime) = &mut self.runtime {
             let size = runtime.world().config().size;
             runtime.push(WorldCommand::Brush {
@@ -366,9 +369,28 @@ impl Sand3dApp {
                     (size[2] / 2) as i32,
                 ],
                 radius,
-                material: Material::Sand,
+                material,
             });
         }
+    }
+
+    /// Selects the material stored in a zero-based slot, in identifier order.
+    fn select_material_slot(&mut self, slot: usize) {
+        let material = self
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.material_slot(slot));
+        if let Some(material) = material {
+            self.selected_material = material;
+        }
+    }
+
+    fn selected_material_name(&self) -> &str {
+        self.runtime
+            .as_ref()
+            .and_then(|runtime| runtime.world().material_definition(self.selected_material))
+            .map(|definition| definition.name.as_str())
+            .unwrap_or("?")
     }
 
     fn redraw(&mut self) {
@@ -540,7 +562,13 @@ impl Sand3dApp {
                 self.fps_frames = 0;
                 self.fps_last = Some(fps_now);
                 if let Some(window) = &self.window {
-                    window.set_title(&format!("Sand3D - {:.0} FPS - tick {}", self.fps, tick));
+                    window.set_title(&format!(
+                        "Sand3D - {:.0} FPS - tick {} - {} - {}",
+                        self.fps,
+                        tick,
+                        self.edit_mode.label(),
+                        self.selected_material_name()
+                    ));
                 }
             }
         } else {
@@ -765,8 +793,11 @@ impl ApplicationHandler for Sand3dApp {
                     PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight) => {
                         self.move_down = pressed
                     }
+                    PhysicalKey::Code(KeyCode::KeyM) if pressed => {
+                        self.edit_mode = self.edit_mode.toggled();
+                    }
                     PhysicalKey::Code(KeyCode::KeyB) if pressed => {
-                        self.place_sand_at_center();
+                        self.place_selected_at_center();
                     }
                     PhysicalKey::Code(KeyCode::KeyC) if pressed => {
                         if let Some(runtime) = &mut self.runtime {
@@ -775,7 +806,13 @@ impl ApplicationHandler for Sand3dApp {
                         self.material_counts = Some((0, 0));
                     }
                     PhysicalKey::Code(code) if pressed => {
-                        if let Some(radius) = brush_radius_for_keycode(code) {
+                        if self.edit_mode == EditMode::Material {
+                            if let Some(slot) =
+                                digit_for_keycode(code).and_then(material_slot_for_digit)
+                            {
+                                self.select_material_slot(slot);
+                            }
+                        } else if let Some(radius) = brush_radius_for_keycode(code) {
                             self.brush_radius = radius;
                             self.brush_is_custom = false;
                         } else if matches!(code, KeyCode::Digit0 | KeyCode::Numpad0) {
@@ -797,7 +834,7 @@ impl ApplicationHandler for Sand3dApp {
                 if state == ElementState::Pressed && self.cursor_captured {
                     match button {
                         MouseButton::Left => self.apply_raycast_brush(Material::Empty),
-                        MouseButton::Right => self.apply_raycast_brush(Material::Sand),
+                        MouseButton::Right => self.apply_raycast_brush(self.selected_material),
                         _ => {}
                     }
                 }
@@ -823,8 +860,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn brush_radius_for_keycode(code: KeyCode) -> Option<u32> {
-    let digit = match code {
+fn digit_for_keycode(code: KeyCode) -> Option<u32> {
+    Some(match code {
         KeyCode::Digit1 | KeyCode::Numpad1 => 1,
         KeyCode::Digit2 | KeyCode::Numpad2 => 2,
         KeyCode::Digit3 | KeyCode::Numpad3 => 3,
@@ -835,6 +872,9 @@ fn brush_radius_for_keycode(code: KeyCode) -> Option<u32> {
         KeyCode::Digit8 | KeyCode::Numpad8 => 8,
         KeyCode::Digit9 | KeyCode::Numpad9 => 9,
         _ => return None,
-    };
-    brush_radius_for_digit(digit)
+    })
+}
+
+fn brush_radius_for_keycode(code: KeyCode) -> Option<u32> {
+    brush_radius_for_digit(digit_for_keycode(code)?)
 }

@@ -103,8 +103,8 @@ pub(super) fn egui_key(code: &str) -> Option<egui::Key> {
     })
 }
 
-pub(super) fn brush_radius_for_code(code: &str) -> Option<u32> {
-    let digit = match code {
+pub(super) fn digit_for_code(code: &str) -> Option<u32> {
+    Some(match code {
         "Digit1" | "Numpad1" => 1,
         "Digit2" | "Numpad2" => 2,
         "Digit3" | "Numpad3" => 3,
@@ -115,6 +115,9 @@ pub(super) fn brush_radius_for_code(code: &str) -> Option<u32> {
         "Digit8" | "Numpad8" => 8,
         "Digit9" | "Numpad9" => 9,
         _ => return None,
-    };
-    brush_radius_for_digit(digit)
+    })
+}
+
+pub(super) fn brush_radius_for_code(code: &str) -> Option<u32> {
+    brush_radius_for_digit(digit_for_code(code)?)
 }
