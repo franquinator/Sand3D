@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-**Fecha:** 2026-12-02  
+**Fecha:** 2026-12-04  
 **Fase actual:** Fase 5 completada. Fase 6 pendiente.
 
 ## 1. Resumen
@@ -35,16 +35,28 @@ ahora **render instanciado de caras visibles con cámara en primera persona** (F
 
 - `WorldConfig` con validación de dimensiones, chunk size y volumen.
 - Constantes del mundo 128³: 2.097.152 vóxeles, 4096 chunks, 512 vóxeles por chunk.
-- `Material` con IDs estables: `Empty = 0`, `Sand = 1`, `Wall = 2`.
+- `Material` como newtype `u8` con IDs estables y abiertos: `Empty = 0`,
+  `Sand = 1`, `Wall = 2` y `3..=255` para materiales personalizados.
+- `MaterialRegistry` con definiciones editables (nombre, color RGBA8, densidad y
+  kernel 3×3×3) y tabla fija de simulación precalculada por ID.
+- Presets de movimiento `powder`, `liquid`, `gas` y `static_material`; prioridad
+  por celda (`0` desactivada, `1..=255`) y cuatro rotaciones deterministas.
+- API de materiales en `World`: crear, actualizar y eliminar. El borrado limpia
+  los vóxeles de ambos buffers; el cambio de color fuerza remesh y el de
+  kernel/densidad despierta chunks.
+- Regla de movimiento genérica con densidad: destino vacío o material desplazable
+  estrictamente menos denso; el intercambio conserva la masa.
 - Indexación lineal, de chunk y local, con tests de cobertura.
 - Layout canónico de arena y `VoxelBuffer` SoA con seis campos.
 - `ChunkMeta`: metadatos por línea de caché con flags atómicos y generación.
 - `World`: doble buffer, swap O(1), comandos, resincronización selectiva,
   `TickStats`, chunk helpers configurables y escena demo.
 - `simulation`: `MoveIntent`, `ChunkScratch` y `SimulationStats`.
-- Autómata: gravedad, cuatro diagonales laterales rotadas por tick, conflicto
-  determinista y aplicación a un tick.
+- Autómata: kernel genérico 3×3×3 con prioridad y rotación por tick, regla de
+  densidad, conflicto determinista y aplicación a un tick.
 - Hash estable de contenido para pruebas de determinismo.
+- Tests de polvo, líquido, gas, material estático, igual densidad, pared no
+  desplazable, conservación, borrado, resize, color y determinismo 1/4 workers.
 
 ### `sand3d-runtime`
 
@@ -60,6 +72,9 @@ ahora **render instanciado de caras visibles con cámara en primera persona** (F
 - `WasmCoordinator`, `ChunkBatch`, `WorkerCommand`, `WorkerEvent`,
   `CoordinatorStatus`.
 - `CommandQueue` FIFO y `WorldCommand` reexportado desde el núcleo.
+- API de materiales delegada al `World`: `materials`, `create_material`,
+  `update_material`, `remove_material` y `reload_demo_scene`, que reconstruye la
+  demo conservando el registro.
 
 ### `sand3d-render-wgpu`
 
@@ -69,6 +84,8 @@ ahora **render instanciado de caras visibles con cámara en primera persona** (F
 - Depth buffer `Depth32Float` y culling de caras traseras.
 - Cache de meshing por chunk: solo se reconstruyen chunks cuya generación cambió.
 - Extracción de caras visibles por vecino vacío y AO simple por esquina.
+- Color plano por material leído de `World::material_color`, también para IDs
+  personalizados.
 - `Camera`, `Face` y `RenderStats` públicos.
 - `render_world()` para dibujar el `World`; `render()` se mantiene como clear pass.
 
@@ -103,21 +120,22 @@ cargo check --workspace --target wasm32-unknown-unknown ✅
 
 ## 5. Limitaciones conocidas
 
-1. El autómata implementa caída y diagonales simples; no hay fluidos, gases ni
-   materiales complejos.
-2. El outbox práctico usa `Vec<MoveIntent>` por worker; el layout reservado del
+1. El autómata ya soporta polvo, líquidos, gases y materiales estáticos, pero no
+   hay UI de inventario ni paleta completa: la demo sigue usando arena y pared.
+2. El registro de materiales aún no se serializa en saves/replay.
+3. El outbox práctico usa `Vec<MoveIntent>` por worker; el layout reservado del
    outbox fijo en la arena es una representación futura/optimización.
-3. El scheduler nativo crea hilos por fase; el pool persistente es futuro.
-4. El coordinador WASM no tiene transporte real de workers.
-5. No hay halos WASM de una celda.
-6. El meshing genera todas las caras visibles por chunk sucio; no hay greedy meshing
+4. El scheduler nativo crea hilos por fase; el pool persistente es futuro.
+5. El coordinador WASM no tiene transporte real de workers.
+6. No hay halos WASM de una celda.
+7. El meshing genera todas las caras visibles por chunk sucio; no hay greedy meshing
    ni compactación por draw indirecto.
-7. No hay frustum culling por chunk ni LOD.
-8. El sueño de chunks es conservador (arena movible + vecinos); puede refinarse con heurísticas más finas.
-9. SoA con un `Vec` por campo; la arena única está pendiente.
-10. `layout.rs` es fijo para 128³.
-11. No hay guardado, carga, replay ni streaming.
-12. No hay empaquetado web interactivo completo.
+8. No hay frustum culling por chunk ni LOD.
+9. El sueño de chunks es conservador (material movible + vecinos); puede refinarse con heurísticas más finas.
+10. SoA con un `Vec` por campo; la arena única está pendiente.
+11. `layout.rs` es fijo para 128³.
+12. No hay guardado, carga, replay ni streaming.
+13. No hay empaquetado web interactivo completo.
 
 ## 6. Deuda técnica consciente
 

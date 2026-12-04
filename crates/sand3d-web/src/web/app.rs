@@ -283,10 +283,8 @@ impl App {
         }
 
         if settings.reload_demo {
-            let config = self.runtime.world().config();
-            match World::with_demo_scene(config) {
-                Ok(world) => {
-                    self.runtime.replace_world(world);
+            match self.runtime.reload_demo_scene() {
+                Ok(()) => {
                     self.material_counts = None;
                     self.renderer.invalidate_world_cache();
                 }

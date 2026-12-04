@@ -1,7 +1,7 @@
 use crate::chunk::ChunkMeta;
 use crate::command::WorldCommand;
 use crate::config::WorldConfig;
-use crate::material::Material;
+use crate::material::{Material, MaterialDefinition, MovementKernel, Rgba8};
 use crate::simulation::ChunkScratch;
 use crate::voxel::FIELD_COUNT;
 
@@ -13,6 +13,18 @@ fn small_config() -> WorldConfig {
 
 fn small_world() -> World {
     World::new(small_config()).expect("small world must be valid")
+}
+
+/// Registers a custom material with a neutral color.
+fn custom_material(world: &mut World, name: &str, density: u8, kernel: MovementKernel) -> Material {
+    world
+        .create_material(MaterialDefinition::new(
+            name,
+            Rgba8::new(10, 20, 30, 255),
+            density,
+            kernel,
+        ))
+        .expect("custom material must be created")
 }
 
 #[test]
@@ -289,7 +301,7 @@ fn world_is_send() {
     assert_send::<World>();
 }
 
-fn run_automaton_tick(world: &mut World, reverse: bool) {
+fn run_automaton_tick(world: &mut World, reverse: bool) -> TickStats {
     world.tick_with(&[], |world| {
         for parity in [0u8, 1] {
             let mut chunks = world.chunks_for_parity(parity);
@@ -302,7 +314,7 @@ fn run_automaton_tick(world: &mut World, reverse: bool) {
             }
             world.apply_moves(&[scratch]);
         }
-    });
+    })
 }
 
 #[test]
@@ -418,4 +430,202 @@ fn stale_active_chunks_are_cleared_after_scanning() {
 
     run_automaton_tick(&mut world, false);
     assert!(!world.is_chunk_active(0));
+}
+
+#[test]
+fn custom_liquid_flows_sideways_when_falling_is_blocked() {
+    let mut world = small_world();
+    let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+    // Floor under the source and under every diagonal fall target.
+    for z in 7..=9 {
+        for x in 7..=9 {
+            world.set(x, 0, z, Material::Wall);
+        }
+    }
+    assert!(world.set(8, 1, 8, water));
+
+    run_automaton_tick(&mut world, false);
+
+    assert_eq!(world.count_material(water), 1);
+    assert_eq!(world.get(8, 1, 8), Material::Empty);
+    let moved = [(7, 1, 8), (9, 1, 8), (8, 1, 7), (8, 1, 9)]
+        .iter()
+        .filter(|&&(x, y, z)| world.get(x, y, z) == water)
+        .count();
+    assert_eq!(moved, 1, "liquid should slide to exactly one side cell");
+}
+
+#[test]
+fn custom_gas_rises_through_empty_space() {
+    let mut world = small_world();
+    let smoke = custom_material(&mut world, "Smoke", 20, MovementKernel::gas());
+    assert!(world.set(4, 4, 4, smoke));
+
+    run_automaton_tick(&mut world, false);
+
+    assert_eq!(world.get(4, 5, 4), smoke);
+    assert_eq!(world.get(4, 4, 4), Material::Empty);
+    assert_eq!(world.count_material(smoke), 1);
+}
+
+#[test]
+fn denser_material_sinks_through_custom_liquid_by_swapping() {
+    let mut world = small_world();
+    let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+    // Box the water in so its only possible interaction is being displaced.
+    for (x, z) in [(3, 4), (5, 4), (4, 3), (4, 5)] {
+        world.set(x, 4, z, Material::Wall);
+    }
+    for z in 3..=5 {
+        for x in 3..=5 {
+            world.set(x, 3, z, Material::Wall);
+        }
+    }
+    assert!(world.set(4, 4, 4, water));
+    assert!(world.set(4, 5, 4, Material::Sand));
+
+    let stats = run_automaton_tick(&mut world, false);
+
+    assert_eq!(world.get(4, 4, 4), Material::Sand);
+    assert_eq!(world.get(4, 5, 4), water);
+    assert_eq!(stats.moves_displaced, 1);
+    assert_eq!(world.count_material(Material::Sand), 1);
+    assert_eq!(world.count_material(water), 1);
+}
+
+#[test]
+fn static_custom_material_never_moves_and_cannot_be_displaced() {
+    let mut world = small_world();
+    let rock = custom_material(&mut world, "Rock", 255, MovementKernel::static_material());
+    assert!(world.set(4, 4, 4, rock));
+    assert!(world.set(4, 5, 4, Material::Sand));
+    // Block the diagonal fall targets so the only possible move is into the
+    // static material below.
+    for (x, z) in [(3, 4), (5, 4), (4, 3), (4, 5)] {
+        world.set(x, 4, z, Material::Wall);
+    }
+
+    let stats = run_automaton_tick(&mut world, false);
+
+    assert_eq!(world.get(4, 4, 4), rock);
+    assert_eq!(world.get(4, 5, 4), Material::Sand);
+    assert_eq!(stats.moves_displaced, 0);
+    assert_eq!(world.count_material(rock), 1);
+}
+
+#[test]
+fn removing_custom_material_clears_voxels_in_both_buffers() {
+    let mut world = small_world();
+    let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+    assert!(world.set(1, 1, 1, water));
+    let chunk = world.chunk_of(1, 1, 1).unwrap();
+    let generation = world.chunk_meta(chunk).unwrap().generation();
+
+    world.remove_material(water).expect("removal must succeed");
+
+    assert!(!world.materials().contains(water));
+    assert_eq!(world.get(1, 1, 1), Material::Empty);
+    let index = world.linear_index(1, 1, 1).unwrap();
+    assert_eq!(world.back().material(index), Material::Empty);
+    assert_eq!(world.count_material(water), 0);
+    assert!(world.chunk_meta(chunk).unwrap().generation() > generation);
+    assert!(world.chunk_meta(chunk).unwrap().is_active());
+}
+
+#[test]
+fn resizing_preserves_custom_material_definitions_and_voxels() {
+    let mut world = small_world();
+    let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+    assert!(world.set(2, 3, 4, water));
+
+    let grown = world
+        .resized_preserving(WorldConfig::new([24, 16, 16], 8))
+        .expect("grown world must be valid");
+
+    assert!(grown.material_definition(water).is_some());
+    assert_eq!(grown.get(2, 3, 4), water);
+    assert_eq!(grown.count_material(water), 1);
+    assert_eq!(grown.material_density(water), 60);
+}
+
+#[test]
+fn updating_color_bumps_every_chunk_generation_without_moving_voxels() {
+    let mut world = small_world();
+    let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+    assert!(world.set(2, 2, 2, water));
+
+    let generations: Vec<u32> = (0..world.chunk_count())
+        .map(|chunk| world.chunk_meta(chunk).unwrap().generation())
+        .collect();
+    let mut definition = world
+        .material_definition(water)
+        .expect("definition must exist")
+        .clone();
+    definition.color = Rgba8::new(1, 2, 3, 255);
+
+    world
+        .update_material(water, definition)
+        .expect("update must succeed");
+
+    assert_eq!(world.material_color(water), Rgba8::new(1, 2, 3, 255));
+    assert_eq!(world.get(2, 2, 2), water);
+    for (chunk, previous) in generations.into_iter().enumerate() {
+        assert_eq!(
+            world.chunk_meta(chunk).unwrap().generation(),
+            previous + 1,
+            "chunk {chunk} generation should bump once for the color change"
+        );
+    }
+}
+
+#[test]
+fn updating_movement_wakes_every_chunk_without_touching_voxels() {
+    let mut world = small_world();
+    let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+    assert!(world.set(2, 2, 2, water));
+    // Put every chunk to sleep first.
+    world.refresh_active_flags();
+    assert_eq!(world.active_chunk_count(), 1);
+
+    let mut definition = world
+        .material_definition(water)
+        .expect("definition must exist")
+        .clone();
+    definition.density = 40;
+    world
+        .update_material(water, definition)
+        .expect("update must succeed");
+
+    assert_eq!(world.active_chunk_count(), world.chunk_count() as u32);
+    assert_eq!(world.get(2, 2, 2), water);
+}
+
+#[test]
+fn automaton_is_deterministic_with_custom_materials() {
+    fn run(reverse: bool) -> u64 {
+        let mut world = small_world();
+        let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
+        let smoke = custom_material(&mut world, "Smoke", 20, MovementKernel::gas());
+        for z in 0..16 {
+            for x in 0..16 {
+                world.set(x, 0, z, Material::Wall);
+            }
+        }
+        for y in 1..=4 {
+            for z in 4..12 {
+                for x in 4..12 {
+                    world.set(x, y, z, water);
+                }
+            }
+        }
+        for y in 6..=9 {
+            world.set(8, y, 8, smoke);
+        }
+        for _ in 0..12 {
+            run_automaton_tick(&mut world, reverse);
+        }
+        world.content_hash()
+    }
+
+    assert_eq!(run(false), run(true));
 }

@@ -303,21 +303,36 @@ Diseñar el formato desde el principio con:
 ## ADR-014 — IDs de material estables y registro de reglas
 
 **Fecha:** 2026-12-02  
+**Actualizada:** 2026-12-04  
 **Estado:** Aceptada
 
 ### Contexto
 
-El motor no debe llenarse de `if material == SAND`.
+El motor no debe llenarse de `if material == SAND`. Los materiales son datos
+editables (kernel, color y densidad), no variantes cerradas del código.
 
 ### Decisión
 
-Mantener IDs numéricos estables y una tabla de materiales/reglas. El kernel de arena puede estar especializado; el camino genérico queda para el resto.
+Mantener IDs numéricos estables y abiertos: `0..=2` para los integrados y
+`3..=255` para materiales personalizados. `MaterialRegistry` almacena las
+definiciones y precalcula una tabla fija de simulación por ID con el kernel
+3×3×3, sus prioridades y cuatro rotaciones deterministas.
+
+El autómata es genérico para todos los materiales, incluida la arena: no hay un
+fast path específico de `Sand`. Para que el coste siga siendo bajo, la tabla de
+simulación es compacta, las celdas se recorren en orden de prioridad y el hot
+loop usa offsets lineales precalculados. Un material sin kernel es estático y no
+desplazable.
 
 ### Consecuencias
 
-- Modding y saves más sencillos.
-- El hot loop puede seguir siendo rápido.
-- Añadir materiales exige actualizar tabla, reglas y tests.
+- Modding y saves más sencillos: crear, editar y borrar materiales sin tocar el
+  autómata.
+- Regla única de movimiento: destino vacío o material desplazable con densidad
+  estrictamente menor; el intercambio conserva la masa.
+- El hot loop sigue siendo rápido sin duplicar lógica por material.
+- Añadir un preset o cambiar la regla exige tests de kernel, densidad,
+  conservación, determinismo y persistencia al redimensionar/recargar.
 
 ---
 
@@ -501,4 +516,42 @@ Usar instancing WGPU de caras visibles: extraer caras expuestas por vecino vací
 ### Consecuencias
 - Solo se dibujan caras visibles; el coste de meshing se limita a chunks sucios (por generación).
 - Upload puede optimizarse más adelante con buffers por chunk o draw indirecto.
-- El renderer depende de sand3d-core para acceder al World en ender_world.
+- El renderer depende de sand3d-core para acceder al World en render_world.
+
+---
+
+## ADR-022 — Autómata genérico por kernel 3×3×3 y densidad
+
+**Fecha:** 2026-12-04  
+**Estado:** Aceptada
+
+### Contexto
+
+Añadir fluidos y materiales personalizados sin multiplicar ramas por material ni
+duplicar un fast path de arena. El usuario prioriza que el cambio afecte lo
+menos posible al rendimiento.
+
+### Decisión
+
+Usar un único autómata genérico:
+
+- Cada material define un kernel 3×3×3 con prioridad por celda (`0` desactivada,
+  `1..=255`; menor se intenta antes).
+- El registro precalcula las celdas activas ordenadas y cuatro rotaciones
+  deterministas en una tabla fija indexada por el byte de material.
+- La tabla se mantiene compacta (una entrada ≈2 líneas de caché) y el bucle usa
+  offsets lineales precalculados con un camino rápido para vóxeles interiores.
+- Un destino vacío es accesible; uno ocupado solo si es desplazable y la densidad
+  del origen es estrictamente mayor. El intercambio conserva la masa.
+- No hay fast path específico de `Sand`.
+
+### Consecuencias
+
+- La semántica es la misma para integrados y personalizados; añadir un material
+  es configuración, no código nuevo en el autómata.
+- Un kernel o densidad mal elegidos pueden dejar un material inerte; los tests
+  cubren polvo, líquido, gas, estático, igual densidad y pared no desplazable.
+- El benchmark del autómata se mantiene en el mismo orden de magnitud que el
+  kernel específico anterior.
+- La rotación por prioridad conserva el orden histórico de diagonales de arena y
+  evita sesgos direccionales.

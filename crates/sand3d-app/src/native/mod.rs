@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
 use egui_winit::State as EguiState;
-use sand3d_core::{Material, World, WorldCommand, WorldConfig, raycast};
+use sand3d_core::{Material, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
@@ -607,10 +607,8 @@ impl Sand3dApp {
 
         if settings.reload_demo {
             if let Some(runtime) = &mut self.runtime {
-                let config = runtime.world().config();
-                match World::with_demo_scene(config) {
-                    Ok(world) => {
-                        runtime.replace_world(world);
+                match runtime.reload_demo_scene() {
+                    Ok(()) => {
                         self.material_counts = None;
                         if let Some(renderer) = &mut self.renderer {
                             renderer.invalidate_world_cache();

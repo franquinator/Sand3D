@@ -15,7 +15,10 @@
 
 use core::fmt;
 
-use sand3d_core::{ChunkScratch, TickStats, World, WorldCommand, WorldConfig, WorldError};
+use sand3d_core::{
+    ChunkScratch, Material, MaterialDefinition, MaterialError, MaterialRegistry, TickStats, World,
+    WorldCommand, WorldConfig, WorldError,
+};
 
 use crate::command::CommandQueue;
 #[cfg(not(target_arch = "wasm32"))]
@@ -128,11 +131,52 @@ impl SandRuntime {
         self.last_stats = TickStats::default();
     }
 
-    /// Resizes the world, preserving the overlapping voxel region.
+    /// Resizes the world, preserving the overlapping voxel region and the
+    /// material registry.
     pub fn resize_world(&mut self, config: WorldConfig) -> Result<(), WorldError> {
         let world = self.world.resized_preserving(config)?;
         self.replace_world(world);
         Ok(())
+    }
+
+    /// Rebuilds the demo scene while keeping user-defined materials.
+    pub fn reload_demo_scene(&mut self) -> Result<(), WorldError> {
+        let config = self.world.config();
+        let materials = self.world.materials().clone();
+        let world = World::with_demo_scene_and_materials(config, materials)?;
+        self.replace_world(world);
+        Ok(())
+    }
+
+    /// Read-only access to the material registry.
+    #[inline]
+    pub fn materials(&self) -> &MaterialRegistry {
+        self.world.materials()
+    }
+
+    /// Registers a new user-defined material.
+    #[inline]
+    pub fn create_material(
+        &mut self,
+        definition: MaterialDefinition,
+    ) -> Result<Material, MaterialError> {
+        self.world.create_material(definition)
+    }
+
+    /// Replaces an existing material definition.
+    #[inline]
+    pub fn update_material(
+        &mut self,
+        material: Material,
+        definition: MaterialDefinition,
+    ) -> Result<(), MaterialError> {
+        self.world.update_material(material, definition)
+    }
+
+    /// Removes a user-defined material and clears its voxels.
+    #[inline]
+    pub fn remove_material(&mut self, material: Material) -> Result<(), MaterialError> {
+        self.world.remove_material(material)
     }
 
     /// Mutable access to the command queue.
@@ -322,7 +366,7 @@ impl fmt::Debug for SandRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sand3d_core::Material;
+    use sand3d_core::{Material, MovementKernel, Rgba8};
 
     fn small_config() -> WorldConfig {
         WorldConfig::new([16, 16, 16], 8)
@@ -505,6 +549,114 @@ mod tests {
                 center: [8, 12, 8],
                 radius: 3,
                 material: Material::Sand,
+            });
+            for _ in 0..48 {
+                runtime.tick();
+            }
+            runtime.world().content_hash()
+        }
+
+        assert_eq!(run(1), run(4));
+    }
+
+    #[test]
+    fn reload_demo_scene_keeps_custom_materials() {
+        let mut runtime = small_runtime();
+        let water = runtime
+            .create_material(MaterialDefinition::new(
+                "Water",
+                Rgba8::new(40, 80, 220, 255),
+                60,
+                MovementKernel::liquid(),
+            ))
+            .expect("material must be created");
+        runtime.push(WorldCommand::SetVoxel {
+            x: 1,
+            y: 1,
+            z: 1,
+            material: water,
+        });
+        runtime.tick();
+
+        runtime.reload_demo_scene().expect("reload must succeed");
+
+        assert!(runtime.materials().contains(water));
+        assert_eq!(
+            runtime.world().material_color(water),
+            Rgba8::new(40, 80, 220, 255)
+        );
+        assert_eq!(runtime.world().count_material(water), 0);
+        assert!(runtime.world().count_material(Material::Sand) > 0);
+    }
+
+    #[test]
+    fn remove_material_clears_voxels_through_the_runtime() {
+        let mut runtime = small_runtime();
+        let water = runtime
+            .create_material(MaterialDefinition::new(
+                "Water",
+                Rgba8::new(40, 80, 220, 255),
+                60,
+                MovementKernel::liquid(),
+            ))
+            .expect("material must be created");
+        runtime.push(WorldCommand::SetVoxel {
+            x: 2,
+            y: 2,
+            z: 2,
+            material: water,
+        });
+        runtime.tick();
+        assert_eq!(runtime.world().count_material(water), 1);
+
+        runtime
+            .remove_material(water)
+            .expect("removal must succeed");
+
+        assert!(!runtime.materials().contains(water));
+        assert_eq!(runtime.world().count_material(water), 0);
+        assert_eq!(runtime.world().get(2, 2, 2), Material::Empty);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn custom_materials_are_deterministic_across_worker_counts() {
+        fn run(worker_threads: usize) -> u64 {
+            let config = SchedulerConfig {
+                worker_threads,
+                alternate_phase_order: true,
+            };
+            let mut runtime = SandRuntime::with_scheduler(small_config(), config).expect("runtime");
+            let water = runtime
+                .create_material(MaterialDefinition::new(
+                    "Water",
+                    Rgba8::new(40, 80, 220, 255),
+                    60,
+                    MovementKernel::liquid(),
+                ))
+                .expect("material must be created");
+            let smoke = runtime
+                .create_material(MaterialDefinition::new(
+                    "Smoke",
+                    Rgba8::new(180, 180, 180, 255),
+                    20,
+                    MovementKernel::gas(),
+                ))
+                .expect("material must be created");
+            runtime.push(WorldCommand::Brush {
+                center: [8, 10, 8],
+                radius: 3,
+                material: water,
+            });
+            runtime.push(WorldCommand::Brush {
+                center: [8, 12, 8],
+                radius: 2,
+                material: Material::Sand,
+            });
+            runtime.push(WorldCommand::Brush {
+                center: [8, 3, 8],
+                radius: 2,
+                material: smoke,
             });
             for _ in 0..48 {
                 runtime.tick();

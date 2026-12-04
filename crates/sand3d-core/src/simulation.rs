@@ -11,18 +11,21 @@
 //!
 //! Intentions are sorted by `(target, source)`. For each target the lowest
 //! source index wins; the other intentions are counted as blocked. A winner is
-//! also rejected if the destination is no longer empty in the back buffer,
-//! which can happen when the previous checkerboard phase already moved sand
-//! there. A rejected source keeps its sand where it is.
+//! also rejected if the source no longer holds its material or the destination
+//! cannot be entered in the back buffer, which can happen when the previous
+//! checkerboard phase already moved something there. A rejected source keeps
+//! its material where it is.
 //!
 //! # Why this cannot duplicate or lose material
 //!
-//! - A move is generated only for a `Sand` voxel in the read-only front buffer.
-//! - A target is generated only when it is `Empty` in the front buffer.
-//! - Therefore a source is never the target of another move and a target is
-//!   never the source of another move.
-//! - Applying an accepted move clears exactly its source and fills exactly its
-//!   target.
+//! - A move is generated only for a voxel whose material has an active kernel
+//!   in the read-only front buffer.
+//! - A target is generated only when it is empty or can be displaced by
+//!   density, using the front buffer.
+//! - Applying an accepted move either clears the source and fills the target,
+//!   or swaps both materials, so per-material mass is conserved.
+//! - A source that was already displaced in this phase no longer matches its
+//!   intended material in the back buffer, so its intention is rejected.
 
 use crate::material::Material;
 
@@ -113,8 +116,11 @@ pub struct SimulationStats {
     pub moves_proposed: u64,
     /// Intentions applied to the back buffer.
     pub moves_applied: u64,
-    /// Intentions rejected because another source won the target or because the
-    /// destination was already occupied in the back buffer.
+    /// Applied movements that swapped the source and target materials because
+    /// the source was denser.
+    pub moves_displaced: u64,
+    /// Intentions rejected because another source won the target, the source
+    /// changed, or the destination could not be entered.
     pub moves_blocked: u64,
 }
 
@@ -124,6 +130,7 @@ impl SimulationStats {
         self.simulated_chunks += other.simulated_chunks;
         self.moves_proposed += other.moves_proposed;
         self.moves_applied += other.moves_applied;
+        self.moves_displaced += other.moves_displaced;
         self.moves_blocked += other.moves_blocked;
     }
 }

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
-use sand3d_core::{Material, World, WorldCommand, WorldConfig, raycast};
+use sand3d_core::{Material, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{

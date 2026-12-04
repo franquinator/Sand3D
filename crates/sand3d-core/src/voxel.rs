@@ -48,11 +48,13 @@ impl VoxelBuffer {
 
     /// Material at a linear index.
     ///
-    /// Unknown material bytes are treated as `Empty` so a corrupt save cannot
-    /// create an invalid enum value. The index must be in bounds.
+    /// Every byte is a valid identifier. Identifiers without a registry entry
+    /// are inert, but the stored value is preserved so edits and saves never
+    /// silently turn custom materials into `Empty`. The index must be in
+    /// bounds.
     #[inline]
     pub fn material(&self, index: usize) -> Material {
-        Material::from_u8(self.material[index]).unwrap_or(Material::Empty)
+        Material::from_u8(self.material[index])
     }
 
     /// Writes the material at a linear index. The index must be in bounds.
@@ -161,10 +163,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_material_byte_is_empty() {
+    fn custom_material_byte_is_preserved() {
         let mut buffer = VoxelBuffer::zeroed(1);
         buffer.material[0] = 200;
-        assert_eq!(buffer.material(0), Material::Empty);
+        assert_eq!(buffer.material(0), Material::from_u8(200));
     }
 
     #[test]

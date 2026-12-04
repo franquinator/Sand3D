@@ -58,10 +58,7 @@ pub fn raycast(
     let size = world.config().size;
     let max = [size[0] as f32, size[1] as f32, size[2] as f32];
 
-    let (mut t, t_exit) = match ray_aabb(origin, dir, [0.0, 0.0, 0.0], max) {
-        Some(range) => range,
-        None => return None,
-    };
+    let (mut t, t_exit) = ray_aabb(origin, dir, [0.0, 0.0, 0.0], max)?;
     let t_start = t.max(0.0);
     let t_limit = t_exit.min(max_distance);
     if t_start > t_limit {

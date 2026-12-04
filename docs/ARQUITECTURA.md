@@ -104,15 +104,41 @@ Cada buffer frontal/trasero contiene seis arrays de `WORLD_VOLUME` bytes:
 
 ### 3.4 Materiales
 
-`Material` es un `repr(u8)` con IDs estables:
+`Material` es un newtype sobre `u8` con IDs estables y abiertos:
 
 | ID | Material | Comportamiento |
 | ---: | --- | --- |
-| 0 | `Empty` | Vacío |
-| 1 | `Sand` | Sólido, cae |
-| 2 | `Wall` | Sólido, estático |
+| 0 | `Empty` | Vacío, densidad 0 |
+| 1 | `Sand` | Polvo integrado, densidad 100 |
+| 2 | `Wall` | Estático integrado, densidad 255 |
+| `3..=255` | Personalizados | Definidos por el registro |
 
-Los IDs forman parte del futuro formato de guardado. No se reordenan sin una migración versionada. La tabla y el registro de reglas se ampliarán para que el motor no dependa de `if material == SAND`.
+Los IDs forman parte del futuro formato de guardado. No se reordenan los
+integrados sin una migración versionada. `MaterialRegistry` guarda para cada ID
+un `MaterialDefinition` editable:
+
+- `name`: nombre del material.
+- `color`: RGBA8 usado por el mesher.
+- `density`: `u8`; `0` queda reservado a `Empty`.
+- `kernel`: `MovementKernel` 3×3×3 con una prioridad por celda.
+
+Cada celda del kernel vale `0` (desactivada) o `1..=255` (prioridad; los valores
+menores se prueban antes). El centro se ignora. El registro precalcula una tabla
+fija `[MaterialSim; 256]` con densidad, flags y cuatro rotaciones deterministas
+de las celdas activas, ya ordenadas por prioridad. Así el autómata solo recorre
+las celdas que el material usa realmente, sin locks ni asignaciones en el hot
+loop. El registro es inmutable durante el tick.
+
+Editar el color fuerza un remesh por generación de chunk; editar el kernel o la
+densidad despierta los chunks para reevaluarlos. Los presets disponibles son
+`powder` (cae y diagonales), `liquid` (además laterales), `gas` (sube y
+laterales) y `static_material` (sin movimiento y no desplazable). Un ID sin
+definición es inerte, pero su byte se conserva en la arena.
+
+Regla de movimiento: un destino vacío siempre es accesible. Un destino ocupado
+solo lo es si es desplazable y la densidad del origen es estrictamente mayor.
+El desplazamiento intercambia ambos materiales, por lo que la masa de cada
+material se conserva.
 
 ## 4. Checkerboard 3D y doble buffer
 
@@ -168,10 +194,13 @@ Implementada en la Fase 2:
 
 Un chunk no contiguo en el layout canónico se copia en 8 × 8 filas de 8 vóxeles por campo. Es correcto y selectivo; una futura arena segmentada o un layout de chunk contiguo puede reducir el número de operaciones.
 
-El flag `active` marca chunks con material que cae. Durante la Fase 4 se mantiene
-de forma incremental al editar y se recalcularon los flags afectados tras cada
-fase dentro de `World::apply_moves`, comprobando el buffer al que apuntaba la
-simulación (`back` después de aplicar las intenciones ganadoras).
+El flag `active` marca chunks con material potencialmente móvil (cualquier
+material con kernel activo). Durante la Fase 4 se mantiene de forma incremental
+al editar y se recalculan los flags afectados tras cada fase dentro de
+`World::apply_moves`, comprobando el buffer al que apuntaba la simulación
+(`back` después de aplicar las intenciones ganadoras). El escaneo usa la misma
+regla genérica de kernel y densidad que el autómata, de modo que un chunk con un
+intercambio pendiente no se duerme antes de tiempo.
 
 ## 5. Outbox determinista
 
@@ -202,7 +231,10 @@ locks: cada worker escribe solo en su lista privada.
 
 Tras la barrera de fase, el runtime/núcleo fusiona los scratches, ordena por
 `(target, source)` y aplica la intención ganadora. Si la celda destino sigue
-ocupada, la intención se bloquea y la arena permanece en su fuente.
+ocupada, la intención solo se aplica cuando el material destino es desplazable y
+la densidad del origen es estrictamente mayor; en ese caso ambos materiales se
+intercambian. En cualquier otro caso la intención se bloquea y la arena
+permanece en su fuente.
 
 El layout reservado del outbox fijo queda como representación futura/optimización,
 no como frontera del autómata actual.
@@ -451,6 +483,13 @@ Benchmark del autómata sobre la escena demo determinista (`simulation_bench`, 1
  2 threads:  4114.1 us/tick
  4 threads:  3864.0 us/tick
 ```
+
+Tras generalizar el autómata a kernels 3×3×3, la medición en la misma máquina se
+mantiene dentro del ruido del benchmark (mejor caso ≈6,2 ms/tick con 4 hilos
+frente a ≈6,0 ms/tick del kernel específico anterior). La tabla compacta
+`[MaterialSim; 256]`, los offsets lineales precalculados y el atajo de material
+idéntico permiten conservar el rendimiento sin duplicar un fast path de arena
+(ADR-014).
 
 El backend nativo se mantiene por debajo del presupuesto de 16.6 ms/tick en el escenario medido.
 

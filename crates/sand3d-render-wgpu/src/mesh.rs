@@ -67,7 +67,7 @@ pub(crate) fn rebuild_chunk_faces(world: &World, chunk: usize, out: &mut Vec<Gpu
                 if material == Material::Empty {
                     continue;
                 }
-                let color = material_color(material);
+                let color = material_color(world, material);
                 push_face_if_visible(
                     world, out, x, y, z, world_w, world_h, world_d, 1, 0, 0, color, material,
                 );
@@ -134,16 +134,15 @@ fn push_face_if_visible(
         normal,
         color,
         ao,
-        material: material as u32,
+        material: u32::from(material.as_u8()),
     }));
 }
 
-fn material_color(material: Material) -> glam::Vec4 {
-    match material {
-        Material::Empty => glam::Vec4::ZERO,
-        Material::Sand => glam::Vec4::new(0.90, 0.78, 0.45, 1.0),
-        Material::Wall => glam::Vec4::new(0.45, 0.46, 0.50, 1.0),
+fn material_color(world: &World, material: Material) -> glam::Vec4 {
+    if material.is_empty() {
+        return glam::Vec4::ZERO;
     }
+    glam::Vec4::from_array(world.material_color(material).to_unit())
 }
 
 #[allow(clippy::too_many_arguments)]

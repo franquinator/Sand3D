@@ -26,13 +26,14 @@
 use crate::chunk::ChunkMeta;
 use crate::command::WorldCommand;
 use crate::config::{WorldConfig, WorldConfigError};
-use crate::material::Material;
+use crate::material::{Material, MaterialRegistry};
 use crate::simulation::SimulationStats;
 use crate::voxel::{FIELD_COUNT, VoxelBuffer};
 
 mod automaton;
 mod edit;
 mod grid;
+mod materials;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -89,6 +90,8 @@ pub struct TickStats {
     pub moves_proposed: u64,
     /// Movement intentions applied to the back buffer.
     pub moves_applied: u64,
+    /// Applied movements that swapped two materials by density.
+    pub moves_displaced: u64,
     /// Movement intentions rejected by conflict resolution or occupancy.
     pub moves_blocked: u64,
 }
@@ -106,6 +109,7 @@ pub struct World {
     layout: WorldLayout,
     front: VoxelBuffer,
     back: VoxelBuffer,
+    materials: MaterialRegistry,
     chunk_meta: Vec<ChunkMeta>,
     front_id: u8,
     tick: u64,
@@ -133,6 +137,7 @@ impl World {
             layout,
             front: VoxelBuffer::zeroed(volume),
             back: VoxelBuffer::zeroed(volume),
+            materials: MaterialRegistry::new(),
             chunk_meta,
             front_id: 0,
             tick: 0,
@@ -144,7 +149,19 @@ impl World {
     /// Creates a small demo scene: a wall floor, a wall perimeter and a sand
     /// block in the middle. The scene is deterministic for a given config.
     pub fn with_demo_scene(config: WorldConfig) -> Result<Self, WorldError> {
+        Self::with_demo_scene_and_materials(config, MaterialRegistry::new())
+    }
+
+    /// Creates the demo scene using an existing material registry.
+    ///
+    /// Used by the runtime to rebuild the demo without losing user-defined
+    /// materials.
+    pub fn with_demo_scene_and_materials(
+        config: WorldConfig,
+        materials: MaterialRegistry,
+    ) -> Result<Self, WorldError> {
         let mut world = Self::new(config)?;
+        world.materials = materials;
         let [width, height, depth] = [world.layout.width, world.layout.height, world.layout.depth];
 
         for z in 0..depth {
@@ -228,6 +245,7 @@ impl World {
             }
         }
 
+        resized.materials = self.materials.clone();
         resized.tick = self.tick;
         Ok(resized)
     }
@@ -431,6 +449,7 @@ impl World {
             simulated_chunks: simulation.simulated_chunks,
             moves_proposed: simulation.moves_proposed,
             moves_applied: simulation.moves_applied,
+            moves_displaced: simulation.moves_displaced,
             moves_blocked: simulation.moves_blocked,
         };
         self.tick += 1;
