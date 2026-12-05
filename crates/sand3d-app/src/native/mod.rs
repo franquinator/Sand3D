@@ -8,8 +8,8 @@ use sand3d_core::{Material, WorldCommand, WorldConfig, raycast};
 use sand3d_render_wgpu::{Camera, Renderer, create_instance, request_adapter, request_device};
 use sand3d_runtime::SandRuntime;
 use sand3d_ui::{
-    cycle_slot, draw_hotbar, draw_hud, draw_menu, material_slot_for_digit, EditMode, MaterialSlot,
-    UiSettings, UiStats, DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
+    draw_hotbar, draw_hud, draw_menu, material_slot_for_digit, EditMode, UiSettings, UiStats,
+    DEFAULT_CAMERA_SPEED, DEFAULT_CUSTOM_BRUSH_RADIUS, DEFAULT_FOV_DEGREES,
     DEFAULT_LOOK_SENSITIVITY, DEFAULT_TICK_HZ, MAX_WORLD_SIZE, MIN_WORLD_SIZE, WORLD_CHUNK_SIZE,
 };
 use winit::application::ApplicationHandler;

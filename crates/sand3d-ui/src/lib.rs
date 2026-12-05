@@ -186,7 +186,7 @@ pub fn draw_hotbar(
     entries: &[crate::inventory::MaterialEntry],
 ) -> crate::inventory::InventoryActions {
     let mut actions = crate::inventory::InventoryActions::default();
-    egui::Area::new(egui::Id::new("sand3d-hotbar"))
+    egui::Area::new(egui::Id::unique("sand3d-hotbar"))
         .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -36.0))
         .show(ctx, |ui| {
             egui::Frame::new()

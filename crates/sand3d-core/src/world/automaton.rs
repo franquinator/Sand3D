@@ -1,10 +1,28 @@
-use crate::material::{Material, MaterialSim, SimCell};
+﻿use crate::material::{Material, MaterialSim, SimCell};
 use crate::simulation::{ChunkScratch, MoveIntent, SimulationStats};
 use crate::voxel::VoxelBuffer;
 
 use super::World;
 
 impl World {
+    #[inline(always)]
+    fn next_random_u64(&mut self) -> u64 {
+        // xorshift64* (small, fast, non-crypto). Determinism is not required.
+        let mut x = self.rng_state;
+        if x == 0 { x = 0x9E37_79B9_7F4A_7C15; }
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng_state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    #[inline(always)]
+    fn next_random_usize(&mut self, upper: usize) -> usize {
+        if upper <= 1 { return 0; }
+        (self.next_random_u64() as usize) % upper
+    }
+
     /// Appends movement intentions for one active chunk.
     ///
     /// The front buffer is the only source of truth; this method never writes
@@ -26,8 +44,6 @@ impl World {
         let x0 = cx * chunk_size;
         let y0 = cy * chunk_size;
         let z0 = cz * chunk_size;
-        let rotation = (self.tick as usize) & 3;
-
         let width = self.layout.width;
         let height = self.layout.height;
         let depth = self.layout.depth;
@@ -53,6 +69,9 @@ impl World {
                         continue;
                     }
 
+                    // Rotation is randomized per cell/tick to avoid directional bias.
+                    let rotation = mix_rotation(self.tick, index as u64);
+
                     // Nearly every voxel is away from the world shell, so its
                     // whole 3x3x3 neighbourhood is in bounds and the target can
                     // be reached with a single precomputed linear offset.
@@ -68,6 +87,19 @@ impl World {
                                 None => continue,
                             }
                         };
+                        let (dx, dy, dz) = cell.coords();
+                        if dy == 0 {
+                            // Prevent endless horizontal shuffling ("boiling") on flat surfaces.
+                            // Always allow flow into a gap; otherwise only spread occasionally.
+                            let ty = (target / width) % height;
+                            let below_empty = ty > 0 && materials[target - width] == 0;
+                            if !below_empty {
+                                let spread_gate = mix_rotation(self.tick ^ 0x55AA_55AA_55AA_55AA, index as u64 ^ ((dx as i64 as u64).wrapping_mul(3)) ^ ((dz as i64 as u64).wrapping_mul(7)));
+                                if (spread_gate & 1) != 0 {
+                                    continue;
+                                }
+                            }
+                        }
                         if can_enter(materials, sim, material_byte, material.density, target) {
                             scratch.push(index, target, Material::from_u8(material_byte));
                             break;
@@ -104,19 +136,19 @@ impl World {
         }
 
         if !moves.is_empty() {
-            moves.sort_unstable_by_key(|intent| (intent.target, intent.source));
+            moves.sort_unstable_by_key(|intent| intent.target);
 
             let mut cursor = 0;
             while cursor < moves.len() {
                 let target = moves[cursor].target;
-                let winner = moves[cursor];
-                cursor += 1;
-
-                // Every other intention for the same target loses.
+                let group_start = cursor;
                 while cursor < moves.len() && moves[cursor].target == target {
-                    stats.moves_blocked += 1;
                     cursor += 1;
                 }
+                let group_len = cursor - group_start;
+                let winner_index = group_start + self.next_random_usize(group_len);
+                let winner = moves[winner_index];
+                stats.moves_blocked += (group_len as u64).saturating_sub(1);
 
                 let source_index = winner.source as usize;
                 let target_index = target as usize;
@@ -331,6 +363,19 @@ impl World {
             wake(cx, cy, cz + 1);
         }
     }
+}
+
+#[inline(always)]
+fn mix_rotation(tick: u64, index: u64) -> usize {
+    let mut x = tick
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(index.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    (x as usize) & 3
 }
 
 /// Scratch-free linear offsets for every cell of the 3x3x3 kernel.

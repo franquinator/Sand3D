@@ -213,7 +213,7 @@ fn draw_material_grid(
                 let frame = egui::Frame::group(ui.style())
                     .fill(egui::Color32::from_rgb(35, 35, 35))
                     .inner_margin(6.0);
-                let item_id = ui.id().with(("mat-item", entry.id));
+                let item_id = ui.make_persistent_id(("mat-item", entry.id));
                 let inner = ui.dnd_drag_source(item_id, entry.id, |ui| {
                     frame.show(ui, |ui| {
                         ui.set_min_width(72.0);

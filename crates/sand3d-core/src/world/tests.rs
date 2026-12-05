@@ -352,13 +352,19 @@ fn sand_rests_on_a_wall_floor_without_disappearing() {
 }
 
 #[test]
-fn conflicting_diagonals_choose_the_lowest_source() {
+fn conflicting_diagonals_pick_one_winner_without_losing_mass() {
     let mut world = small_world();
-    // Both sources fall diagonally into (2, 4, 2); the cells below them
-    // are blocked so the horizontal preference matters.
+    // Both sources can only move into (2, 4, 2); all other diagonals blocked.
     assert!(world.set(1, 4, 2, Material::Wall));
     assert!(world.set(3, 4, 2, Material::Wall));
     assert!(world.set(4, 4, 2, Material::Wall));
+    // Block alternative diagonals for source (1,5,2)
+    assert!(world.set(0, 4, 2, Material::Wall));
+    assert!(world.set(1, 4, 1, Material::Wall));
+    assert!(world.set(1, 4, 3, Material::Wall));
+    // Block alternative diagonals for source (3,5,2)
+    assert!(world.set(3, 4, 1, Material::Wall));
+    assert!(world.set(3, 4, 3, Material::Wall));
     assert!(world.set(1, 5, 2, Material::Sand));
     assert!(world.set(3, 5, 2, Material::Sand));
 
@@ -366,15 +372,20 @@ fn conflicting_diagonals_choose_the_lowest_source() {
 
     assert_eq!(world.count_material(Material::Sand), 2);
     assert_eq!(world.get(2, 4, 2), Material::Sand);
-    assert_eq!(world.get(1, 5, 2), Material::Empty, "lowest index wins");
-    assert_eq!(world.get(3, 5, 2), Material::Sand);
+    let source_a_empty = world.get(1, 5, 2) == Material::Empty;
+    let source_b_empty = world.get(3, 5, 2) == Material::Empty;
+    assert!(source_a_empty ^ source_b_empty, "exactly one source should win");
 }
 
 #[test]
 fn diagonal_move_crosses_a_chunk_boundary() {
     let mut world = small_world();
     // Source in chunk 0 at x = 7, target in the next chunk at x = 8.
+    // Block down and all diagonals except (8,0,1).
     assert!(world.set(7, 0, 1, Material::Wall));
+    assert!(world.set(6, 0, 1, Material::Wall));
+    assert!(world.set(7, 0, 0, Material::Wall));
+    assert!(world.set(7, 0, 2, Material::Wall));
     assert!(world.set(7, 1, 1, Material::Sand));
 
     let source_chunk = world.chunk_of(7, 1, 1).unwrap();
@@ -601,8 +612,8 @@ fn updating_movement_wakes_every_chunk_without_touching_voxels() {
 }
 
 #[test]
-fn automaton_is_deterministic_with_custom_materials() {
-    fn run(reverse: bool) -> u64 {
+fn automaton_preserves_mass_with_custom_materials() {
+    fn run(reverse: bool) -> (u64, u64) {
         let mut world = small_world();
         let water = custom_material(&mut world, "Water", 60, MovementKernel::liquid());
         let smoke = custom_material(&mut world, "Smoke", 20, MovementKernel::gas());
@@ -611,21 +622,30 @@ fn automaton_is_deterministic_with_custom_materials() {
                 world.set(x, 0, z, Material::Wall);
             }
         }
+        let mut water_count = 0u64;
         for y in 1..=4 {
             for z in 4..12 {
                 for x in 4..12 {
                     world.set(x, y, z, water);
+                    water_count += 1;
                 }
             }
         }
+        let mut smoke_count = 0u64;
         for y in 6..=9 {
             world.set(8, y, 8, smoke);
+            smoke_count += 1;
         }
         for _ in 0..12 {
             run_automaton_tick(&mut world, reverse);
         }
-        world.content_hash()
+        (world.count_material(water), world.count_material(smoke))
     }
 
-    assert_eq!(run(false), run(true));
+    let (water_a, smoke_a) = run(false);
+    let (water_b, smoke_b) = run(true);
+    assert_eq!(water_a, 256);
+    assert_eq!(smoke_a, 4);
+    assert_eq!(water_b, 256);
+    assert_eq!(smoke_b, 4);
 }

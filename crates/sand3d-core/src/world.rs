@@ -115,6 +115,7 @@ pub struct World {
     tick: u64,
     last_stats: TickStats,
     simulation: SimulationStats,
+    rng_state: u64,
 }
 
 impl World {
@@ -143,6 +144,7 @@ impl World {
             tick: 0,
             last_stats: TickStats::default(),
             simulation: SimulationStats::default(),
+            rng_state: 0x9E37_79B9_7F4A_7C15 ^ (volume as u64),
         })
     }
 
